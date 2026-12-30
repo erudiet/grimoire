@@ -25,7 +25,7 @@ You need Blood 0.0.28. Make a new game and add Grimoire to it.
 ```sh
 blood new hello
 cd hello
-blood pkg add github:erudiet/grimoire@v0.4.0 --path pkg/grimoire
+blood pkg add github:erudiet/grimoire@v0.5.0 --path pkg/grimoire
 ```
 
 Put this program in `main.blood`. It gives three entities a position and a velocity.
@@ -66,7 +66,7 @@ Start it with `blood run`. The first entity stays put. You should see `0.0`, `10
 For the examples that follow, add [the grid](#find-nearby-entities) as well.
 
 ```sh
-blood pkg add github:erudiet/grimoire@v0.4.0 --path pkg/grimoire_grid
+blood pkg add github:erudiet/grimoire@v0.5.0 --path pkg/grimoire_grid
 ```
 
 ## Build a world
@@ -265,6 +265,11 @@ pub fn land_blows(mut w: Arena, seed: u64, now: u64) {
 - **Chance.** Give each kind of roll its own number, such as `CRIT`. A roll for
   loot then leaves the critical hit roll alone. Here, blows to the same target
   in the same step get the same roll.
+- **Roll by name.** Which `Entity` somebody gets depends on who came and went
+  before. If one more rat in a far corner mustn't change anybody's luck, roll by
+  something that stays the same, such as a player's number or a den and a count:
+  `grimoire.chance(seed, ("rat-den", 3u64), now, CRIT)`. Your own type works too
+  if it derives `Eq`, `Hash` and `grimoire.Data`.
 
 ## Track changes
 

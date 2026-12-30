@@ -1,14 +1,21 @@
 // Repeatable rolls for game rules.
 namespace grimoire
 
-/// Returns a generator for one entity, step and purpose. The same arguments restart the same sequence.
+/// Returns a generator for one name, step and purpose. The same arguments restart the same sequence.
 /// Give each purpose a distinct `why` so rolling for loot leaves the next hit roll unchanged.
 ///
-///     let luck = grimoire.chance(seed, w.ents.id(r), step, HIT)
+///     let luck = grimoire.chance(seed, w.names.get(r), step, HIT)
 ///     if luck.below(100) < 15 { .. }
-@inline pub fn chance(seed: u64, who: Entity, step: u64, why: u64) -> std.rand.Rng {
+///
+/// A name is anything that stays the same for whoever it belongs to: a player's number, or a den and a count. It can be
+/// a number, a `str`, a tuple, or a type of your own that derives `Eq`, `Hash` and `grimoire.Data`.
+///
+/// An `Entity` works too, but which one somebody gets depends on who came and went before. With entities, one more
+/// rat in a far corner can change the rolls of everybody who arrives after it.
+@inline pub fn chance<K: Hash + Bytes>(seed: u64, who: K, step: u64, why: u64) -> std.rand.Rng {
+    // `Bytes` keeps a `Row` out, which says even less about who somebody is.
     let a = std.rand.splitmix_mix(seed ^ std.rand.SPLITMIX_GAMMA)
-    let b = std.rand.splitmix_mix(a.wrapping_add(who.bits()))
+    let b = std.rand.splitmix_mix(a.wrapping_add(Hash.hash(who)))
     let c = std.rand.splitmix_mix((b ^ std.rand.SPLITMIX_GAMMA).wrapping_add(step))
     std.rand.seeded(std.rand.splitmix_mix((c ^ std.rand.SPLITMIX_GAMMA).wrapping_add(why)))
 }

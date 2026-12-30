@@ -1,7 +1,7 @@
 /// Find nearby entities in a Grimoire world. Choose which floors or maps to search.
 Package {
     name: "grimoire_grid"
-    version: "0.4.0"
+    version: "0.5.0"
     caps: []
     deps: [Dep { name: "grimoire" }]
 }

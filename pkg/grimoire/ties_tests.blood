@@ -346,3 +346,59 @@ test "a roll depends on whose it is, when and what for, and on nothing else" {
     seen.sort_u64()
     for i in 1..seen.len() { assert seen[i] != seen[i - 1] }
 }
+
+@derive(Copy, Eq, Hash, Default, grimoire.Data) struct Name { of: u64 = 0, n: u64 = 0 }
+@derive(grimoire.Store, Default) struct Yard { ents: grimoire.Entities, names: grimoire.Paged<Name> }
+
+priv fn roll<K: Hash + grimoire.Bytes>(who: K, step: u64) -> u64 {
+    let luck = grimoire.chance(1, who, step, 2)
+    luck.next()
+}
+/// What everybody in the yard rolls, by name and by entity, while strangers come and go elsewhere.
+priv fn yard(strangers: bool) -> (Vec<u64>, Vec<u64>) {
+    let w: Yard = Default.default()
+    let (by_name, by_entity): (Vec<u64>, Vec<u64>) = ([], [])
+    let all: Vec<grimoire.Row> = []
+    for step in 0..20u64 {
+        if strangers {
+            let r = w.ents.spawn()
+            if step % 3 == 0 { grimoire.despawn(mut w, r) }
+        }
+        let r = w.ents.spawn()
+        w.names.put(r, .{ of: 7, n: step })
+        all.push(r)
+        for r in all {
+            by_name.push(roll(w.names.get(r), step))
+            by_entity.push(roll(w.ents.id(r), step))
+        }
+    }
+    (by_name, by_entity)
+}
+test "strangers leave a roll by name alone, though not one by entity" {
+    let (names, entities) = yard(false)
+    let (names_too, entities_too) = yard(true)
+    assert names == names_too && entities != entities_too
+}
+
+test "different names roll differently" {
+    let seen: Vec<u64> = []
+    for of in 0..120u64 { for n in 0..120u64 {
+        // Small numbers, and two numbers packed into one.
+        seen.push(roll(Name { of, n }, 3))
+        seen.push(roll(Name { of: (of + 1) << 32, n }, 3))
+        seen.push(roll(Name { of: of + 1_000, n: (n + 1) << 32 }, 3))
+    } }
+    for who in [("den", 1u64), ("den", 2u64), ("de", 1u64), ("", 1u64)] { seen.push(roll(who, 3)) }
+    for who in ["ab", "ba", "a", ""] { seen.push(roll(who, 3)) }
+    seen.sort_u64()
+    for i in 1..seen.len() { assert seen[i] != seen[i - 1] }
+}
+
+// Recorded games depend on these. A new Blood that hashes differently has to show up here.
+test "a roll stays the same from version to version" {
+    let e = grimoire.Entity.from_bits(3 << 32 | 9)
+    assert roll(e, 5) == roll(3u64 << 32 | 9, 5)
+    assert [roll(e, 5), roll(Name { of: 1, n: 2 }, 5), roll(("den", 3u64), 5), roll("wolf", 5)] == [
+        17862398990328776528, 6983442993838949088, 3255746852657292880, 9397092049612538554,
+    ]
+}
