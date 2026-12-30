@@ -113,6 +113,37 @@ pub fn compare(n: u64, shape: u64) needs { std.sys.Stdio } fails { std.sys.IoErr
     std.sys.Stdio.write_out("\n")?
 }
 
+/// The drift again, when entities differ in more ways: each of `tags` yes-or-no components is on one in `rare` of them.
+/// Tables need one table for each combination. The tags aren't stored on either side, as the drift doesn't read them.
+/// One in `part` has a velocity.
+pub fn many_sets(n: u64, part: u64, tags: u64, rare: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w: World = Default.default()
+    let t = Tables {}
+    let rng: u64 = 0x9e37_79b9_7f4a_7c15
+    let hits: u64 = 0
+    for i in 0..n {
+        let set: u64 = if i % part == 0 { 3 } else { 1 }
+        // The first five bits are the components of `set_of`.
+        for k in 0..tags { if next(mut rng) % rare == 0 { set |= 1 << (k + 5) } }
+        let _ = t.spawn(set)
+        let r = w.ents.spawn()
+        w.pos.put(r, Vec3 {})
+        if set & 2 != 0 { w.vel.put(r, Vec3 { x: 1.0, y: 2.0, z: 3.0 }); hits += 1 }
+    }
+    // One pass over few entities is too short for the clock.
+    let passes = std.num.max(1, 200_000 / n)
+    let (td, gd) = (std.u64.MAX, std.u64.MAX)
+    for _ in 0..60 {
+        let c = std.perf.now_ns()
+        for _ in 0..passes { t.drift() }
+        c = best(mut td, c)
+        for _ in 0..passes { drift(mut w.pos, w.vel) }
+        let _ = best(mut gd, c)
+    }
+    let all = hits * passes
+    std.sys.Stdio.write_out("$n ${if part == 1 { "all match" } else { "1 in $part  " }}   ${if tags == 0 { "no tags" } else { "$tags tags, each on 1 in $rare" }}: ${t.all.len()} tables   pass: tables=${td * 1000 / all} grimoire=${gd * 1000 / all}\n")?
+}
+
 @inline(never) pub fn shoot(mut w: Big, n: u64, mut rows: Vec<grimoire.Row>) {
     rows.clear()
     for i in 0..n {
@@ -160,5 +191,8 @@ pub fn endings(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     for n in [10_000u64, 100_000, 1_000_000] { for shape in 0..3u64 { compare(n, shape)? } }
+    for n in [3_000u64, 100_000] { for part in [1u64, 10] {
+        many_sets(n, part, 0, 1)?; many_sets(n, part, 12, 2)?; many_sets(n, part, 20, 10)?
+    } }
     for n in [10_000u64, 100_000] { endings(n)?; later(n)? }
 }

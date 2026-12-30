@@ -412,7 +412,8 @@ matched the native build. We haven't checked other processors.
 In this benchmark, Grimoire was about four times faster at adding or removing a
 component. Looking up single entities took about as long in both with 100,000 entities.
 With a million, tables were faster. Tables were also faster at moving a whole group,
-especially when only a few entities had both position and velocity.
+especially when only a few entities had both position and velocity. That mostly turned
+around once entities had many different combinations of components.
 
 Times are in nanoseconds per matching entity. The column headings give the
 total number of entities in the world.
@@ -425,6 +426,21 @@ total number of entities in the world.
 | Add velocity to position, all match | **0.25** | 0.29 | **0.26** | 0.55 |
 | Add velocity to position, about 1 in 4 match | **0.26** | 1.4 | **0.27** | 2.3 |
 | Add velocity to position, 1 in 10 match | **0.25** | 1.8 | **0.25** | 3.3 |
+
+The more ways entities differ, the more tables they need. So we also added velocity to
+position in worlds with 20 yes-or-no tags, such as `stunned` or `poisoned`, each on a
+random 1 in 10 entities. Instead of one or two tables, that took between 1,000 and
+11,400. The tables slowed down and Grimoire didn't.
+
+| Add velocity to position | Tables, no tags | Grimoire, no tags | Tables, 20 tags | Grimoire, 20 tags |
+| --- | --- | --- | --- | --- |
+| 3,000 entities, all match | **0.13** | 0.17 | 0.88 | **0.17** |
+| 3,000 entities, 1 in 10 match | **0.13** | 1.2 | 2.4 | **1.2** |
+| 100,000 entities, all match | **0.24** | 0.29 | 0.46 | **0.28** |
+| 100,000 entities, 1 in 10 match | **0.24** | 1.8 | **1.3** | 1.8 |
+
+Some table engines can keep chosen components outside their tables to avoid this.
+Ours can't.
 
 We measured on one thread of an M4 Pro against a [small table store](bench/tables.blood)
 built for this comparison. It is simpler than a full engine, and doesn't check whether
@@ -440,8 +456,10 @@ Each step, 1,000 bullets spawn and about as many disappear. The median step took
 ## Is it for your game?
 
 Grimoire suits games where entities often gain and lose components, or come and go, and
-where you want to write rules as plain functions. If most of your systems visit a small,
-scattered fraction of several hundred thousand entities, tables may suit your game better.
+where you want to write rules as plain functions. It keeps its speed when entities differ
+in many ways, such as each having its own mix of effects. If most of your systems visit
+a small, scattered fraction of several hundred thousand entities, tables may suit your
+game better.
 
 You define component types at compile time. Mods can't add new types while the
 game runs. Grimoire has no editor or networking. Both library packages declare
