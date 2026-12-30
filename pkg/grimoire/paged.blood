@@ -1,0 +1,70 @@
+// The store most components live in.
+namespace grimoire
+
+/// One value of `T` for each entity that has one, in pages of 1,024 rows that are allocated when first used.
+/// A row never moves, so adding, removing and spawning are all safe in the middle of a pass.
+pub struct Paged<T> { priv mask: Mask = Mask {}, priv pages: Vec<Vec<T>> = [] }
+
+@inline pub fn Paged.has<T>(s: Paged<T>, r: Row) -> bool { s.mask.has(r) }
+/// Lends an entity's value. Traps when it has none: use `get_view` when you don't know.
+@inline pub fn Paged.at<T: std.Storable>(s: Paged<T>, r: Row) -> view T requires s.has(r) {
+    let page: [T] = s.pages[r.index() >> 10]
+    page[r.index() & 1023]
+}
+/// An entity's value, copied, for when the world changes while you still need it. Traps when it has none.
+@inline pub fn Paged.get<T: Copy + std.Storable>(s: Paged<T>, r: Row) -> T requires s.has(r) { s.at(r).to_owned() }
+/// Lends an entity's value if it has one.
+@inline pub fn Paged.get_view<T: std.Storable>(s: Paged<T>, r: Row) -> Option<view T> { if s.has(r) { .Some(s.at(r)) } else { .None } }
+/// Changes an entity's value in place, and says whether it had one.
+@inline pub fn Paged.edit<T: std.Storable>(mut s: Paged<T>, r: Row, f: (mut T) -> () from {}) -> bool {
+    if !s.has(r) { return false }
+    edit_in(mut s.pages[r.index() >> 10], r.index() & 1023, f)
+    true
+}
+// Apart from `edit` because Blood inlines a body only when it is given a plain element.
+@inline priv fn edit_in<T: std.Storable>(mut xs: [T], i: u64, f: (mut T) -> () from {}) { f(mut xs[i]) }
+/// Gives an entity a value, in place of any it had.
+pub fn Paged.put<T: Default + std.Storable>(mut s: Paged<T>, r: Row, move v: T) {
+    let p = r.index() >> 10
+    if p >= s.pages.len() || s.pages[p].is_empty() { s.open(p) }
+    s.pages[p][r.index() & 1023] = move v
+    let _ = s.mask.add(r)
+}
+@cold priv fn Paged.open<T: Default + std.Storable>(mut s: Paged<T>, p: u64) {
+    while s.pages.len() <= p { s.pages.push([]) }
+    let page: Vec<T> = Vec.with_capacity(PAGE)
+    for _ in 0..PAGE { page.push(Default.default<T>()) }
+    s.pages[p] = move page
+}
+/// Takes an entity's value away and hands it over.
+pub fn Paged.take<T: Default + std.Storable>(mut s: Paged<T>, r: Row) -> Option<T> {
+    if !s.mask.drop(r) { return .None }
+    .Some(std.mem.take(mut s.pages[r.index() >> 10][r.index() & 1023]))
+}
+/// Takes an entity's value away, and says whether it had one.
+pub fn Paged.drop<T: Default + std.Storable>(mut s: Paged<T>, r: Row) -> bool {
+    if !s.mask.drop(r) { return false }
+    s.pages[r.index() >> 10][r.index() & 1023] = Default.default<T>()
+    true
+}
+priv fn paged_drop_word<T: Default + std.Storable>(mut s: Paged<T>, i: u64, left: u64) {
+    let gone = left
+    while gone != 0 {
+        let _ = s.drop(row_of((i << 6) + gone.trailing_zeros()))
+        gone &= gone - 1
+    }
+}
+impl<T> Default for Paged<T> { fn default() -> Self { Paged<T> {} } }
+impl<T: Default + std.Storable> Store for Paged<T> {
+    // Most entities are in few of a world's stores, so the test comes first and is inlined.
+    @inline fn clear_row(mut s: Self, r: Row) -> () { if s.has(r) { let _ = s.drop(r) } }
+    @inline fn clear_word(mut s: Self, i: u64, dead: u64) -> () {
+        let gone = Rows.bits(s.mask, i) & dead
+        if gone != 0 { paged_drop_word(mut s, i, gone) }
+    }
+    fn count(s: Self) -> u64 { s.mask.count() }
+}
+impl<T> Rows for Paged<T> {
+    @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }
+    @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.mask, i) }
+}

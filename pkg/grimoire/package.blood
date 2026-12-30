@@ -1,0 +1,7 @@
+/// `grimoire`: an entity component system with one paged store per component.
+/// No capabilities, no foreign code, no `unsafe`.
+Package {
+    name: "grimoire"
+    version: "0.1.0"
+    caps: []
+}

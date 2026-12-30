@@ -1,0 +1,11 @@
+// One value for the whole world.
+namespace grimoire
+
+/// A value that belongs to the world and to no entity, such as the weather. Despawning leaves it alone.
+@derive(Default)
+pub struct Res<T> { pub it: T }
+impl<T> Store for Res<T> {
+    fn clear_row(mut s: Self, r: Row) -> () {}
+    fn clear_word(mut s: Self, i: u64, dead: u64) -> () {}
+    fn count(s: Self) -> u64 { 0 }
+}

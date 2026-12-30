@@ -1,0 +1,56 @@
+// What `grimoire` is measured against: entities grouped in one table per set of components, as most engines do.
+// Just enough of it to time. Moving to another table knows its target already, as a cached graph would.
+namespace bench
+
+pub struct Table { pub set: u64, pub ents: Vec<u32>, pub pos: Vec<Vec3>, pub vel: Vec<Vec3>, pub extra: Vec<Vec<u64>> }
+@derive(Copy) pub struct Place { pub table: u32, pub row: u32 }
+pub struct Tables { pub all: Vec<Table> = [], pub places: Vec<Place> = [] }
+
+pub fn Tables.table(mut w: Tables, set: u64) -> u64 {
+    for i in 0..w.all.len() { if w.all[i].set == set { return i } }
+    w.all.push(Table { set, ents: [], pos: [], vel: [], extra: [[], [], []] })
+    w.all.len() - 1
+}
+pub fn Tables.spawn(mut w: Tables, set: u64) -> u64 {
+    let t = w.table(set)
+    let id = w.places.len()
+    w.places.push(Place { table: t.to_u32(), row: w.all[t].ents.len().to_u32() })
+    w.all[t].ents.push(id.to_u32())
+    if set & 1 != 0 { w.all[t].pos.push(Vec3 {}) }
+    if set & 2 != 0 { w.all[t].vel.push(Vec3 { x: 1.0, y: 2.0, z: 3.0 }) }
+    for k in 0..3u64 { if (set >> (k + 2)) & 1 != 0 { w.all[t].extra[k].push(0) } }
+    id
+}
+priv fn drop_row<T: std.Copy + std.Storable>(mut v: Vec<T>, r: u64) { let last = v.len() - 1; v[r] = v[last].clone(); v.truncate(last) }
+pub fn Tables.move_to(mut w: Tables, id: u64, to: u64) {
+    let at = w.places[id]
+    let (t, r) = (at.table.to_u64(), at.row.to_u64())
+    let (from, set) = (w.all[t].set, w.all[to].set)
+    let row = w.all[to].ents.len()
+    w.all[to].ents.push(id.to_u32())
+    if set & 1 != 0 { let v = if from & 1 != 0 { w.all[t].pos[r] } else { Vec3 {} }; w.all[to].pos.push(v) }
+    if set & 2 != 0 { let v = if from & 2 != 0 { w.all[t].vel[r] } else { Vec3 {} }; w.all[to].vel.push(v) }
+    for k in 0..3u64 { if (set >> (k + 2)) & 1 != 0 { let v = if (from >> (k + 2)) & 1 != 0 { w.all[t].extra[k][r] } else { 0 }; w.all[to].extra[k].push(v) } }
+    if from & 1 != 0 { drop_row(mut w.all[t].pos, r) }
+    if from & 2 != 0 { drop_row(mut w.all[t].vel, r) }
+    for k in 0..3u64 { if (from >> (k + 2)) & 1 != 0 { drop_row(mut w.all[t].extra[k], r) } }
+    let last = w.all[t].ents.len() - 1
+    let moved = w.all[t].ents[last]
+    w.all[t].ents[r] = moved
+    w.all[t].ents.truncate(last)
+    w.places[moved.to_u64()] = Place { table: t.to_u32(), row: r.to_u32() }
+    w.places[id] = Place { table: to.to_u32(), row: row.to_u32() }
+}
+@inline(never) pub fn Tables.drift(mut w: Tables) {
+    for t in mut w.all { if t.set & 3 == 3 { drift_table(mut t) } }
+}
+priv fn drift_table(mut t: Table) { add_all(mut t.pos, t.vel) }
+priv fn add_all(mut xs: [Vec3], ys: [Vec3]) { for i in 0..std.num.min(xs.len(), ys.len()) { xs[i].x += ys[i].x; xs[i].y += ys[i].y; xs[i].z += ys[i].z } }
+@inline(never) pub fn Tables.visit(mut w: Tables, ids: Vec<u64>) {
+    for id in ids {
+        let at = w.places[id]
+        let (t, r) = (at.table.to_u64(), at.row.to_u64())
+        let v = w.all[t].vel[r]
+        w.all[t].pos[r].x += v.x; w.all[t].pos[r].y += v.y; w.all[t].pos[r].z += v.z
+    }
+}

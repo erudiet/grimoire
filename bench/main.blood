@@ -1,0 +1,159 @@
+// Times `grimoire` against tables, at three sizes. Every number is the best of several rounds, in picoseconds.
+namespace bench
+
+@derive(Copy, Default) pub struct Vec3 { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
+
+@derive(grimoire.Store, Default)
+pub struct World {
+    pub ents: grimoire.Entities
+    pub pos: grimoire.Paged<Vec3>
+    pub vel: grimoire.Paged<Vec3>
+    pub extra: grimoire.Paged<u64>
+}
+@derive(grimoire.Store, Default)
+pub struct Ten {
+    pub c0: grimoire.Paged<u64>
+    pub c1: grimoire.Paged<u64>
+    pub c2: grimoire.Paged<u64>
+    pub c3: grimoire.Paged<u64>
+    pub c4: grimoire.Paged<u64>
+    pub c5: grimoire.Paged<u64>
+    pub c6: grimoire.Paged<u64>
+    pub c7: grimoire.Paged<u64>
+    pub c8: grimoire.Paged<u64>
+    pub c9: grimoire.Paged<u64>
+}
+/// A game with 44 stores, of which most entities use four.
+@derive(grimoire.Store, Default)
+pub struct Big {
+    pub ents: grimoire.Entities
+    pub a: grimoire.Paged<Vec3>
+    pub b: grimoire.Paged<Vec3>
+    pub c: grimoire.Paged<u32>
+    pub d: grimoire.Paged<u32>
+    pub t1: Ten
+    pub t2: Ten
+    pub t3: Ten
+    pub t4: Ten
+}
+
+pub fn next(mut s: u64) -> u64 { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s >> 20 }
+pub fn best(mut b: u64, t: u64) -> u64 { let now = std.perf.now_ns(); b = std.num.min(b, now - t); std.perf.now_ns() }
+
+@inline(never) pub fn drift(mut pos: grimoire.Paged<Vec3>, vel: grimoire.Paged<Vec3>) {
+    grimoire.each2(mut pos, vel) { _r, mut p, v => p.x += v.x; p.y += v.y; p.z += v.z }
+}
+@inline(never) pub fn by_cursor(mut w: World) {
+    let at = grimoire.Cursor.new()
+    while at.next2(w.pos, w.vel) is .Some(r) {
+        let v = w.vel.at(r)
+        let _ = w.pos.edit(r) { mut p => p.x += v.x; p.y += v.y; p.z += v.z }
+    }
+}
+@inline(never) pub fn visit(mut w: World, ids: Vec<grimoire.Entity>) {
+    for id in ids {
+        if w.ents.find(id) is .Some(r) {
+            let v = w.vel.at(r)
+            let _ = w.pos.edit(r) { mut p => p.x += v.x; p.y += v.y; p.z += v.z }
+        }
+    }
+}
+@inline(never) pub fn toggle(mut w: World, rows: Vec<grimoire.Row>) {
+    for r in rows { w.extra.put(r, 1) }
+    for r in rows { let _ = w.extra.drop(r) }
+}
+/// Which of position, velocity and three more an entity has. Without velocity the drift skips it.
+pub fn set_of(shape: u64, i: u64, mut rng: u64) -> u64 {
+    if shape == 0 { 3 } else if shape == 1 { next(mut rng) & 31 } else if i % 10 == 3 { 3 } else { 1 }
+}
+
+pub fn compare(n: u64, shape: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w: World = Default.default()
+    let t = Tables {}
+    let rows: Vec<grimoire.Row> = []
+    let ids: Vec<grimoire.Entity> = []
+    let table_ids: Vec<u64> = []
+    let rng: u64 = 0x9e37_79b9_7f4a_7c15
+    for i in 0..n {
+        let set = set_of(shape, i, mut rng)
+        let r = w.ents.spawn()
+        let id = t.spawn(set)
+        rows.push(r)
+        if set & 1 != 0 { w.pos.put(r, Vec3 {}) }
+        if set & 2 != 0 { w.vel.put(r, Vec3 { x: 1.0, y: 2.0, z: 3.0 }) }
+        if set & 3 == 3 { ids.push(w.ents.id(r)); table_ids.push(id) }
+    }
+    let hits = ids.len()
+    for k in 1..hits { let j = next(mut rng) % (k + 1); ids.swap(k, j); table_ids.swap(k, j) }
+    let m = std.u64.MAX
+    let (td, gd, gc, tr, gr, ta, ga) = (m, m, m, m, m, m, m)
+    let (with, without) = (t.table(7), t.table(3))
+    for _ in 0..std.num.max(8, 6_000_000 / n) {
+        let c = std.perf.now_ns()
+        t.drift(); c = best(mut td, c)
+        drift(mut w.pos, w.vel); c = best(mut gd, c)
+        by_cursor(mut w); c = best(mut gc, c)
+        t.visit(table_ids); c = best(mut tr, c)
+        visit(mut w, ids); c = best(mut gr, c)
+        if shape == 0 {
+            for i in 0..n { t.move_to(i, with) }
+            for i in 0..n { t.move_to(i, without) }
+            c = best(mut ta, c)
+            toggle(mut w, rows); let _ = best(mut ga, c)
+        }
+    }
+    let name = if shape == 0 { "all match  " } else if shape == 1 { "32 sets    " } else { "1 in 10    " }
+    std.sys.Stdio.write_out("$n $name tables: pass=${td * 1000 / hits} random=${tr * 1000 / hits}   grimoire: pass=${gd * 1000 / hits} cursor=${gc * 1000 / hits} random=${gr * 1000 / hits}")?
+    if shape == 0 { std.sys.Stdio.write_out("   add or remove: tables=${ta * 500 / n} grimoire=${ga * 500 / n}")? }
+    std.sys.Stdio.write_out("\n")?
+}
+
+@inline(never) pub fn shoot(mut w: Big, n: u64, mut rows: Vec<grimoire.Row>) {
+    rows.clear()
+    for i in 0..n {
+        let r = w.ents.spawn()
+        w.a.put(r, Vec3 {}); w.b.put(r, Vec3 { x: 1.0 }); w.c.put(r, 9); w.d.put(r, i.to_u32())
+        rows.push(r)
+    }
+}
+@inline(never) pub fn end_singly(mut w: Big, rows: Vec<grimoire.Row>) { for r in rows { grimoire.despawn(mut w, r) } }
+@inline(never) pub fn end_together(mut w: Big, rows: Vec<grimoire.Row>, mut dead: grimoire.Mask) {
+    for r in rows { let _ = dead.add(r) }
+    grimoire.despawn_all(mut w, dead)
+    dead.clear()
+}
+pub fn fill(mut t: Ten, r: grimoire.Row) {
+    t.c0.put(r, 1); t.c1.put(r, 1); t.c2.put(r, 1); t.c3.put(r, 1); t.c4.put(r, 1)
+    t.c5.put(r, 1); t.c6.put(r, 1); t.c7.put(r, 1); t.c8.put(r, 1); t.c9.put(r, 1)
+}
+pub fn endings(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w: Big = Default.default()
+    let rows: Vec<grimoire.Row> = Vec.with_capacity(n)
+    let few: Vec<grimoire.Row> = []
+    let dead: grimoire.Mask = Default.default()
+    // Every store is in use on every page, so none can be skipped for being empty.
+    shoot(mut w, n, mut rows)
+    for i in 0..n { if i % 100 == 0 { fill(mut w.t1, rows[i]); fill(mut w.t2, rows[i]); fill(mut w.t3, rows[i]); fill(mut w.t4, rows[i]) } }
+    end_together(mut w, rows, mut dead)
+    let m = std.u64.MAX
+    let (born, one, all, some) = (m, m, m, m)
+    for _ in 0..std.num.max(8, 3_000_000 / n) {
+        let c = std.perf.now_ns()
+        shoot(mut w, n, mut rows); c = best(mut born, c)
+        end_singly(mut w, rows); c = best(mut one, c)
+        shoot(mut w, n, mut rows); c = std.perf.now_ns()
+        end_together(mut w, rows, mut dead); let _ = best(mut all, c)
+        shoot(mut w, n, mut rows)
+        few.clear()
+        for r in rows { if r.index() % 100 == 7 { few.push(r) } }
+        c = std.perf.now_ns()
+        end_together(mut w, few, mut dead); let _ = best(mut some, c)
+        end_singly(mut w, rows)
+    }
+    std.sys.Stdio.write_out("$n with 44 stores: spawn with 4=${born * 1000 / n}  despawn singly=${one * 1000 / n}  together=${all * 1000 / n}  together, 1 in 100 dies=${some * 1000 / few.len()}\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for n in [10_000u64, 100_000, 1_000_000] { for shape in 0..3u64 { compare(n, shape)? } }
+    for n in [10_000u64, 100_000] { endings(n)? }
+}

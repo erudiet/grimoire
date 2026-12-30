@@ -1,0 +1,46 @@
+// Going over the entities that have what you ask for, always in row order.
+namespace grimoire
+
+/// The start of a pass.
+@inline pub fn Cursor.new() -> Cursor { Cursor {} }
+
+/// A place in a pass over a world. It borrows nothing between steps, so the loop's body may change the whole
+/// world. Whoever joins ahead of it is still visited, and whoever leaves is skipped.
+///
+///     let at = grimoire.Cursor.new()
+///     while at.next2(w.pos, w.hp) is .Some(r) { .. }
+@derive(Copy, Default)
+pub struct Cursor {
+    priv word: u64 = 0
+    /// The rows of this word that are still to come.
+    priv ahead: u64 = 0xffff_ffff_ffff_ffff
+}
+
+/// The next entity in `a`.
+@inline pub fn Cursor.next<A: Rows>(mut c: Cursor, a: A) -> Option<Row> {
+    c.step(Rows.words(a)) { i => Rows.bits(a, i) }
+}
+/// The next entity in both.
+@inline pub fn Cursor.next2<A: Rows, B: Rows>(mut c: Cursor, a: A, b: B) -> Option<Row> {
+    c.step(Rows.words(a)) { i => Rows.bits(a, i) & Rows.bits(b, i) }
+}
+/// The next entity in all three.
+@inline pub fn Cursor.next3<A: Rows, B: Rows, C: Rows>(mut c: Cursor, a: A, b: B, d: C) -> Option<Row> {
+    c.step(Rows.words(a)) { i => Rows.bits(a, i) & Rows.bits(b, i) & Rows.bits(d, i) }
+}
+/// The next entity in the first `words` words whose bit is set in what `want` returns for its word. This writes
+/// any filter there is, with `&` for and, `|` for or and `& ~` for without:
+///
+///     (at.step(grimoire.Rows.words(w.hp)) { i => w.hp.bits(i) & ~w.asleep.bits(i) }) is .Some(r)
+@inline pub fn Cursor.step(mut c: Cursor, words: u64, want: u64 -> u64) -> Option<Row> {
+    while c.word < words {
+        let m = want(c.word) & c.ahead
+        if m != 0 {
+            c.ahead &= ~(m ^ (m - 1))
+            return .Some(row_of((c.word << 6) + m.trailing_zeros()))
+        }
+        c.word += 1
+        c.ahead = std.u64.MAX
+    }
+    .None
+}

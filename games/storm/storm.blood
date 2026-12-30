@@ -1,0 +1,146 @@
+// A bullet storm. Ships turn slowly and fire rings of bullets, and a bullet ends when it hits a ship or gets old.
+// It is here to keep `grimoire` honest: a hundred thousand entities that each live for a hundred steps, free
+// movement, and no tiles, players or clock.
+namespace storm
+
+@derive(Copy, Default) pub struct Vec2 { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+/// What a bullet does, and to whom it won't.
+@derive(Copy, Default) pub struct Shot { pub by: grimoire.Entity = grimoire.NOBODY, pub harm: u32 = 0, pub steps_left: u32 = 0 }
+@derive(Copy, Default) pub struct Gun { pub angle: f32 = 0.0, pub turn: f32 = 0.0 }
+
+@derive(grimoire.Store, Default)
+pub struct World {
+    pub ents: grimoire.Entities
+    pub pos: grimoire.Paged<Vec2>
+    pub vel: grimoire.Paged<Vec2>
+    pub shot: grimoire.Paged<Shot>
+    pub hull: grimoire.Packed<u32>
+    pub gun: grimoire.Packed<Gun>
+}
+
+pub const SIZE: f32 = 2048.0
+pub const RADIUS: f32 = 8.0
+/// Cells along a side of the table that finds ships. A cell is 32 wide, so a ship touches four at most.
+pub const CELLS: u64 = 64
+
+pub struct Storm {
+    pub w: World
+    /// Everybody who ends this step.
+    pub dead: grimoire.Mask
+    /// Which ships reach into each cell. Rebuilt every step, and its memory kept.
+    pub cells: Vec<Vec<grimoire.Row>>
+    pub hits: Vec<Hit>
+    pub landed: u64 = 0
+}
+@derive(Copy) pub struct Hit { pub ship: grimoire.Row, pub harm: u32 }
+
+pub fn Storm.new(ships: u64) -> Storm {
+    let s = Storm { w: Default.default(), dead: Default.default(), cells: [], hits: Vec.with_capacity(4096) }
+    for _ in 0..CELLS * CELLS { s.cells.push(Vec.with_capacity(16)) }
+    let rng: u64 = 0x9e37_79b9_7f4a_7c15
+    for i in 0..ships {
+        let r = s.w.ents.spawn()
+        s.w.pos.put(r, Vec2 { x: roll(mut rng) * SIZE, y: roll(mut rng) * SIZE })
+        s.w.vel.put(r, Vec2 { x: roll(mut rng) - 0.5, y: roll(mut rng) - 0.5 })
+        s.w.hull.put(r, 1_000_000)
+        s.w.gun.put(r, Gun { angle: i.to_f32(), turn: 0.02 + roll(mut rng) * 0.05 })
+    }
+    s
+}
+priv fn roll(mut s: u64) -> f32 { s ^= s << 13; s ^= s >> 7; s ^= s << 17; (s >> 40).to_f32() / 16777216.0 }
+
+/// One step of the whole game, in the order it reads.
+pub fn Storm.step(mut s: Storm) {
+    s.fire()
+    drift(mut s.w.pos, s.w.vel)
+    age(mut s.w.shot, mut s.dead)
+    s.find_ships()
+    strike(s.w.pos, s.w.shot, s.w.ents, s.cells, mut s.hits, mut s.dead)
+    s.hurt()
+    grimoire.despawn_all(mut s.w, s.dead)
+    s.dead.clear()
+}
+
+/// Every ship fires a ring of eight.
+priv fn Storm.fire(mut s: Storm) {
+    let at = grimoire.Cursor.new()
+    while at.next2(s.w.gun, s.w.pos) is .Some(r) {
+        let from = s.w.pos.get(r)
+        let by = s.w.ents.id(r)
+        let g = s.w.gun.get(r)
+        for k in 0..8u32 {
+            let a = g.angle + k.to_f32() * 0.785398
+            let (dx, dy) = heading(a)
+            let b = s.w.ents.spawn()
+            s.w.pos.put(b, Vec2 { x: from.x + dx * RADIUS, y: from.y + dy * RADIUS })
+            s.w.vel.put(b, Vec2 { x: dx * 3.0, y: dy * 3.0 })
+            s.w.shot.put(b, Shot { by, harm: 1 + k, steps_left: 100 })
+        }
+        let _ = s.w.gun.edit(r) { mut x => x.angle += x.turn }
+    }
+}
+/// A direction from an angle, near enough for bullets and the same on every machine.
+priv fn heading(a: f32) -> (f32, f32) {
+    let t = a / 6.2831853
+    let u = t - t.floor()
+    (wave(u + 0.25), wave(u))
+}
+priv fn wave(u: f32) -> f32 {
+    let v = u - u.floor()
+    if v < 0.5 { 16.0 * v * (0.5 - v) } else { -16.0 * (v - 0.5) * (1.0 - v) }
+}
+
+/// Everything moves, and comes back on the other side.
+pub fn drift(mut pos: grimoire.Paged<Vec2>, vel: grimoire.Paged<Vec2>) {
+    grimoire.each2(mut pos, vel) { _r, mut p, v => p.x = wrap(p.x + v.x); p.y = wrap(p.y + v.y) }
+}
+@inline priv fn wrap(v: f32) -> f32 { if v < 0.0 { v + SIZE } else if v >= SIZE { v - SIZE } else { v } }
+
+pub fn age(mut shot: grimoire.Paged<Shot>, mut dead: grimoire.Mask) {
+    grimoire.each(mut shot) { r, mut b => b.steps_left -= 1; if b.steps_left == 0 { let _ = dead.add(r) } }
+}
+
+@inline priv fn cell(v: f32) -> u64 { std.num.min((std.num.max(v, 0.0) / 32.0).to_u64(), CELLS - 1) }
+
+priv fn Storm.find_ships(mut s: Storm) {
+    for c in mut s.cells { c.clear() }
+    let at = grimoire.Cursor.new()
+    while at.next2(s.w.hull, s.w.pos) is .Some(r) {
+        let p = s.w.pos.at(r)
+        for cy in cell(p.y - RADIUS)..=cell(p.y + RADIUS) {
+            for cx in cell(p.x - RADIUS)..=cell(p.x + RADIUS) { s.cells[cy * CELLS + cx].push(r) }
+        }
+    }
+}
+
+/// A bullet hits the first ship in row order that it is inside of, other than the one that fired it.
+pub fn strike(pos: grimoire.Paged<Vec2>, shot: grimoire.Paged<Shot>, ents: grimoire.Entities, cells: Vec<Vec<grimoire.Row>>, mut hits: Vec<Hit>, mut dead: grimoire.Mask) {
+    grimoire.scan2(pos, shot) { r, p, b =>
+        for ship in cells[cell(p.y) * CELLS + cell(p.x)] {
+            let q = pos.at(ship)
+            if (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y) < RADIUS * RADIUS && ents.id(ship) != b.by {
+                if dead.add(r) { hits.push(Hit { ship, harm: b.harm }) }
+                break
+            }
+        }
+    }
+}
+
+priv fn Storm.hurt(mut s: Storm) {
+    for h in s.hits {
+        let gone = false
+        let _ = s.w.hull.edit(h.ship) { mut n => n = n.saturating_sub(h.harm); gone = n == 0 }
+        if gone { let _ = s.dead.add(h.ship) }
+        s.landed += 1
+    }
+    s.hits.clear()
+}
+
+/// One number for the whole state, to compare two runs.
+pub fn Storm.digest(s: Storm) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    grimoire.scan2(s.w.pos, s.w.vel) { r, p, v =>
+        for x in [r.index(), p.x.to_bits().to_u64(), p.y.to_bits().to_u64(), v.x.to_bits().to_u64()] { h = (h ^ x).wrapping_mul(0x100_0000_01b3) }
+    }
+    h ^ s.landed
+}

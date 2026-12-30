@@ -1,0 +1,66 @@
+// Who is alive, and handles that know when somebody no longer is.
+namespace grimoire
+
+/// A handle to an entity, safe to keep for as long as you like. No two entities of a world ever share one,
+/// so once its entity is gone it finds nobody.
+@derive(Copy, Eq, Ord, Hash, Default)
+pub struct Entity { priv slot: u32 = 0, priv age: u32 = 0 }
+
+/// Finds nobody, in every world.
+pub const NOBODY: Entity = Entity { slot: 0, age: 0 }
+
+/// The handle as one number, for saves and messages. `Entity.from_bits` turns it back.
+@inline pub fn Entity.bits(e: Entity) -> u64 { e.age.to_u64() << 32 | e.slot.to_u64() }
+@inline pub fn Entity.from_bits(b: u64) -> Entity { Entity { slot: (b & 0xffff_ffff).to_u32(), age: (b >> 32).to_u32() } }
+
+/// Every entity of a world. A world has exactly one, as a field beside its stores.
+@derive(Default)
+pub struct Entities {
+    priv live: Mask = Mask {}
+    /// How often each slot changed hands. Odd while somebody lives there.
+    priv ages: Vec<u32> = []
+    priv free: Vec<u32> = []
+}
+/// A new entity, in no store yet. The slot freed last is used first.
+pub fn Entities.spawn(mut s: Entities) -> Row {
+    let slot = s.ages.len()
+    if s.free.is_empty() { s.ages.push(1) } else {
+        slot = s.free[s.free.len() - 1].to_u64()
+        s.free.truncate(s.free.len() - 1)
+        s.ages[slot] += 1
+    }
+    let r = row_of(slot)
+    let _ = s.live.add(r)
+    r
+}
+/// The handle to keep for whoever is at a row.
+@inline pub fn Entities.id(s: Entities, r: Row) -> Entity { Entity { slot: r.slot, age: s.ages[r.index()] } }
+/// Where an entity is now, or nothing once it is gone.
+@inline pub fn Entities.find(s: Entities, e: Entity) -> Option<Row> {
+    if e.age & 1 == 1 && e.slot.to_u64() < s.ages.len() && s.ages[e.slot.to_u64()] == e.age { .Some(Row { slot: e.slot }) } else { .None }
+}
+/// Whether anybody lives at a row. Worth asking of a `Row` that was held while others were despawned.
+@inline pub fn Entities.has(s: Entities, r: Row) -> bool { s.live.has(r) }
+
+priv fn Entities.release(mut s: Entities, r: Row) {
+    let i = r.index()
+    // A slot whose age would start over is never used again, so no handle can come back to life.
+    if s.ages[i] == std.u32.MAX { s.ages[i] = 0 } else { s.ages[i] += 1; s.free.push(r.slot) }
+}
+impl Store for Entities {
+    fn clear_row(mut s: Self, r: Row) -> () { if s.live.drop(r) { s.release(r) } }
+    fn clear_word(mut s: Self, i: u64, dead: u64) -> () {
+        let gone = Rows.bits(s.live, i) & dead
+        while gone != 0 {
+            let r = row_of((i << 6) + gone.trailing_zeros())
+            let _ = s.live.drop(r)
+            s.release(r)
+            gone &= gone - 1
+        }
+    }
+    fn count(s: Self) -> u64 { s.live.count() }
+}
+impl Rows for Entities {
+    @inline fn words(s: Self) -> u64 { Rows.words(s.live) }
+    @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.live, i) }
+}

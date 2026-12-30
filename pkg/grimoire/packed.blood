@@ -1,0 +1,76 @@
+// The store for values few entities have, or that are large.
+namespace grimoire
+
+/// One value of `T` for each entity that has one, held side by side, so memory follows how many there are
+/// and not where they live. Looking one up takes a step more than in `Paged`, and `T` needs no default.
+pub struct Packed<T> {
+    priv mask: Mask = Mask {}
+    /// Where each row's value is, in pages like those of `Paged`.
+    priv spots: Vec<Vec<u32>> = []
+    priv rows: Vec<Row> = []
+    priv values: Vec<T> = []
+}
+@inline pub fn Packed.has<T>(s: Packed<T>, r: Row) -> bool { s.mask.has(r) }
+@inline priv fn Packed.spot<T>(s: Packed<T>, r: Row) -> u64 { s.spots[r.index() >> 10][r.index() & 1023].to_u64() }
+/// Lends an entity's value. Traps when it has none: use `get_view` when you don't know.
+@inline pub fn Packed.at<T: std.Storable>(s: Packed<T>, r: Row) -> view T requires s.has(r) {
+    let i = s.spot(r)
+    let all: [T] = s.values
+    all[i]
+}
+/// An entity's value, copied, for when the world changes while you still need it. Traps when it has none.
+@inline pub fn Packed.get<T: Copy + std.Storable>(s: Packed<T>, r: Row) -> T requires s.has(r) { s.at(r).to_owned() }
+/// Lends an entity's value if it has one.
+@inline pub fn Packed.get_view<T: std.Storable>(s: Packed<T>, r: Row) -> Option<view T> { if s.has(r) { .Some(s.at(r)) } else { .None } }
+/// Changes an entity's value in place, and says whether it had one.
+@inline pub fn Packed.edit<T: std.Storable>(mut s: Packed<T>, r: Row, f: (mut T) -> () from {}) -> bool {
+    if !s.has(r) { return false }
+    let i = s.spot(r)
+    edit_in(mut s.values, i, f)
+    true
+}
+/// Gives an entity a value, in place of any it had.
+pub fn Packed.put<T: std.Storable>(mut s: Packed<T>, r: Row, move v: T) {
+    if s.has(r) { let i = s.spot(r); s.values[i] = move v; return }
+    let p = r.index() >> 10
+    while s.spots.len() <= p { s.spots.push([]) }
+    if s.spots[p].is_empty() { s.spots[p] = Vec.filled(PAGE, 0) }
+    s.spots[p][r.index() & 1023] = s.values.len().to_u32()
+    s.values.push(move v)
+    s.rows.push(r)
+    let _ = s.mask.add(r)
+}
+/// Takes an entity's value away and hands it over.
+pub fn Packed.take<T: std.Storable>(mut s: Packed<T>, r: Row) -> Option<T> {
+    if !s.mask.drop(r) { return .None }
+    let i = s.spot(r)
+    let last = s.rows[s.rows.len() - 1]
+    s.spots[last.index() >> 10][last.index() & 1023] = i.to_u32()
+    s.rows[i] = last
+    s.rows.truncate(s.rows.len() - 1)
+    s.values.swap(i, s.values.len() - 1)
+    s.values.try_pop()
+}
+/// Takes an entity's value away, and says whether it had one.
+pub fn Packed.drop<T: std.Storable>(mut s: Packed<T>, r: Row) -> bool { s.take(r).is_some() }
+priv fn packed_drop_word<T: std.Storable>(mut s: Packed<T>, i: u64, left: u64) {
+    let gone = left
+    while gone != 0 {
+        let _ = s.drop(row_of((i << 6) + gone.trailing_zeros()))
+        gone &= gone - 1
+    }
+}
+impl<T> Default for Packed<T> { fn default() -> Self { Packed<T> {} } }
+impl<T: std.Storable> Store for Packed<T> {
+    // Most entities are in few of a world's stores, so the test comes first and is inlined.
+    @inline fn clear_row(mut s: Self, r: Row) -> () { if s.has(r) { let _ = s.drop(r) } }
+    @inline fn clear_word(mut s: Self, i: u64, dead: u64) -> () {
+        let gone = Rows.bits(s.mask, i) & dead
+        if gone != 0 { packed_drop_word(mut s, i, gone) }
+    }
+    fn count(s: Self) -> u64 { s.values.len() }
+}
+impl<T> Rows for Packed<T> {
+    @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }
+    @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.mask, i) }
+}

@@ -1,0 +1,6 @@
+/// Measurements of `grimoire`. Run with `blood run --release bench.main`.
+Package {
+    name: "bench"
+    entry: "bench.main"
+    deps: [Dep { name: "grimoire" }]
+}

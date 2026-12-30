@@ -1,0 +1,71 @@
+// Which rows a store holds, one bit per row, 64 rows to a word.
+namespace grimoire
+
+/// Rows in a page.
+pub const PAGE: u64 = 1024
+/// Mask words in a page.
+pub const PAGE_WORDS: u64 = 16
+
+/// A living entity's place in every store. `Entities` hands these out, so a `Row` is always a real place.
+/// Use it now and let it go: to remember an entity for later, keep its `Entity`.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Row { priv slot: u32 }
+
+/// The row as a number, for tables of your own that run alongside the stores.
+@inline pub fn Row.index(r: Row) -> u64 { r.slot.to_u64() }
+
+@inline priv fn row_of(i: u64) -> Row { Row { slot: i.to_u32() } }
+
+/// Anything a query can match on.
+pub trait Rows {
+    /// Words of 64 rows this can answer for. Every row past them is absent.
+    fn words(s: Self) -> u64
+    /// Which of rows `i * 64` to `i * 64 + 63` are present, lowest bit first. Zero past the last word.
+    fn bits(s: Self, i: u64) -> u64
+}
+
+/// A set of rows.
+@derive(Default)
+pub struct Mask { priv words: Vec<u64> = [] }
+
+@inline pub fn Mask.has(m: Mask, r: Row) -> bool {
+    let i = r.index()
+    i >> 6 < m.words.len() && (m.words[i >> 6] >> (i & 63)) & 1 == 1
+}
+/// Adds a row, and says whether that changed anything.
+@inline pub fn Mask.add(mut m: Mask, r: Row) -> bool {
+    let i = r.index()
+    if i >> 6 >= m.words.len() { m.grow(i >> 6) }
+    let was = m.words[i >> 6]
+    m.words[i >> 6] = was | 1 << (i & 63)
+    (was >> (i & 63)) & 1 == 0
+}
+/// Takes a row out, and says whether that changed anything.
+@inline pub fn Mask.drop(mut m: Mask, r: Row) -> bool {
+    let i = r.index()
+    if i >> 6 >= m.words.len() { return false }
+    let was = m.words[i >> 6]
+    m.words[i >> 6] = was & ~(1 << (i & 63))
+    (was >> (i & 63)) & 1 == 1
+}
+/// Whole pages at a time, so a mask always covers the pages beside it.
+priv fn Mask.grow(mut m: Mask, word: u64) {
+    let want = (word / PAGE_WORDS + 1) * PAGE_WORDS
+    while m.words.len() < want { m.words.push(0) }
+}
+/// Takes out every row, and keeps the memory.
+pub fn Mask.clear(mut m: Mask) { for w in mut m.words { w = 0 } }
+pub fn Mask.count(m: Mask) -> u64 {
+    let n: u64 = 0
+    for w in m.words { n += w.popcount() }
+    n
+}
+pub fn Mask.is_empty(m: Mask) -> bool {
+    for w in m.words { if w != 0 { return false } }
+    true
+}
+impl Rows for Mask {
+    @inline fn words(s: Self) -> u64 { s.words.len() }
+    @inline fn bits(s: Self, i: u64) -> u64 { if i < s.words.len() { s.words[i] } else { 0 } }
+}
+@inline priv fn mask_drop_word(mut m: Mask, i: u64, dead: u64) { if i < m.words.len() { m.words[i] &= ~dead } }

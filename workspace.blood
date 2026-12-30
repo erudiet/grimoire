@@ -1,0 +1,4 @@
+Workspace {
+    members: ["pkg/*", "games/*", "bench"]
+    toolchain: "0.0.28"
+}

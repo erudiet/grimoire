@@ -1,0 +1,23 @@
+// A yes or no about an entity.
+namespace grimoire
+
+/// Which entities have some state, with nothing more to say about it.
+@derive(Default)
+pub struct Tag { priv mask: Mask = Mask {} }
+
+@inline pub fn Tag.has(s: Tag, r: Row) -> bool { s.mask.has(r) }
+/// Marks an entity, and says whether it wasn't already.
+@inline pub fn Tag.put(mut s: Tag, r: Row) -> bool { s.mask.add(r) }
+/// Unmarks an entity, and says whether it was marked.
+@inline pub fn Tag.drop(mut s: Tag, r: Row) -> bool { s.mask.drop(r) }
+/// Unmarks everybody.
+pub fn Tag.clear(mut s: Tag) { s.mask.clear() }
+impl Store for Tag {
+    @inline fn clear_row(mut s: Self, r: Row) -> () { if s.has(r) { let _ = s.mask.drop(r) } }
+    fn clear_word(mut s: Self, i: u64, dead: u64) -> () { mask_drop_word(mut s.mask, i, dead) }
+    fn count(s: Self) -> u64 { s.mask.count() }
+}
+impl Rows for Tag {
+    @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }
+    @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.mask, i) }
+}

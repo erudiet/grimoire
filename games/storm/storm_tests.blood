@@ -1,0 +1,35 @@
+namespace storm.tests
+
+test "the same storm comes out the same twice" {
+    let a = storm.Storm.new(30)
+    let b = storm.Storm.new(30)
+    for _ in 0..150 { a.step(); b.step() }
+    assert a.digest() == b.digest() && a.landed == b.landed && a.landed > 0
+}
+
+test "every bullet ends, and nothing is left of it" {
+    let s = storm.Storm.new(20)
+    for _ in 0..250 { s.step() }
+    let bullets = grimoire.Store.count(s.w.shot)
+    assert bullets > 0 && bullets <= 20 * 8 * 100
+    assert grimoire.Store.count(s.w.ents) == bullets + 20
+    assert grimoire.Store.count(s.w.pos) == bullets + 20 && grimoire.Store.count(s.w.vel) == bullets + 20
+}
+
+test "a ship that loses its hull is gone, and its bullets fly on" {
+    let s = storm.Storm.new(2)
+    s.step()
+    let at = grimoire.Cursor.new()
+    let .Some(ship) = at.next(s.w.hull) else { assert false; return }
+    let id = s.w.ents.id(ship)
+    s.w.hull.put(ship, 1)
+    let p = s.w.pos.get(ship)
+    let b = s.w.ents.spawn()
+    s.w.pos.put(b, p)
+    s.w.vel.put(b, storm.Vec2 {})
+    s.w.shot.put(b, storm.Shot { harm: 5, steps_left: 9 })
+    let shots = grimoire.Store.count(s.w.shot)
+    s.step()
+    assert s.w.ents.find(id).is_none() && s.landed == 1
+    assert grimoire.Store.count(s.w.hull) == 1 && grimoire.Store.count(s.w.shot) >= shots + 15
+}

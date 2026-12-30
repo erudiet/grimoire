@@ -1,0 +1,135 @@
+namespace grimoire.tests
+
+test "a handle finds nobody once its entity is gone, even when the slot is used again" {
+    let w: World = Default.default()
+    let gone = w.ents.spawn()
+    let first = w.ents.id(gone)
+    grimoire.despawn(mut w, gone)
+    let r = w.ents.spawn()
+    assert r == gone
+    assert w.ents.find(first).is_none() && w.ents.find(w.ents.id(r)) == .Some(r)
+    assert w.ents.find(grimoire.NOBODY).is_none()
+    assert grimoire.Entity.from_bits(first.bits()) == first
+}
+
+test "a new entity never sees what the slot's last owner had" {
+    let w: World = Default.default()
+    let r = w.ents.spawn()
+    w.num.put(r, 7)
+    w.inner.name.put(r, "somebody")
+    let _ = w.flag.put(r)
+    grimoire.despawn(mut w, r)
+    let s = w.ents.spawn()
+    assert s == r && !w.num.has(s) && !w.inner.name.has(s) && !w.flag.has(s)
+    assert grimoire.Store.count(w) == 1
+}
+
+test "a pass visits whoever joins ahead of it, and skips whoever left" {
+    let w: World = Default.default()
+    let rows: Vec<grimoire.Row> = []
+    for i in 0..3000u64 { let r = w.ents.spawn(); rows.push(r); if i < 100 { w.num.put(r, i) } }
+    let seen: Vec<u64> = []
+    let at = grimoire.Cursor.new()
+    while at.next(w.num) is .Some(r) {
+        seen.push(r.index())
+        if r.index() == 10 {
+            let _ = w.num.drop(rows[11])
+            let _ = w.num.drop(rows[5])
+            w.num.put(rows[2500], 1)
+            grimoire.despawn(mut w, rows[99])
+        }
+        // Behind it, both among the 64 rows it is in and further back.
+        if r.index() == 20 { w.num.put(rows[11], 1) }
+        if r.index() == 98 { w.num.put(rows[5], 1) }
+    }
+    assert seen.len() == 99 && !seen.contains(11) && !seen.contains(99) && seen.contains(2500)
+}
+
+test "a body may change the whole world while it goes over it" {
+    let w: World = Default.default()
+    for i in 0..500u64 { let r = w.ents.spawn(); w.num.put(r, i) }
+    let at = grimoire.Cursor.new()
+    while at.next(w.num) is .Some(r) {
+        if w.num.at(r) % 2 == 0 { grimoire.despawn(mut w, r) } else { w.inner.name.put(r, "odd") }
+        w.clock.it += 1
+    }
+    assert w.clock.it == 500 && grimoire.Store.count(w.inner) == 250 && grimoire.Store.count(w.ents) == 250
+}
+
+pub fn blend(mut a: grimoire.Paged<u64>, mut b: grimoire.Paged<u64>, c: grimoire.Paged<u64>, d: grimoire.Paged<u64>, off: grimoire.Tag) {
+    grimoire.each2_mut2(mut a, mut b) { _r, mut x, mut y => x += 1; y += 1 }
+    grimoire.each3_mut2(mut a, mut b, c) { _r, mut x, mut y, z => x += z; y += z }
+    grimoire.each3(mut a, b, c) { _r, mut x, y, z => x += y * z }
+    grimoire.each4_where(mut a, b, c, d, { i => ~off.bits(i) }) { r, mut x, y, z, q => x += y + z + q + r.index() }
+}
+test "every shape of pass gives each body its own values" {
+    let ents: grimoire.Entities = Default.default()
+    let a: grimoire.Paged<u64> = Default.default()
+    let b: grimoire.Paged<u64> = Default.default()
+    let c: grimoire.Paged<u64> = Default.default()
+    let d: grimoire.Paged<u64> = Default.default()
+    let off: grimoire.Tag = Default.default()
+    let rows: Vec<grimoire.Row> = []
+    // Long runs, single rows, gaps of whole pages, and words that are full, empty and nearly full.
+    for i in 0..5000u64 {
+        let r = ents.spawn()
+        rows.push(r)
+        a.put(r, i)
+        if i < 200 || i % 7 == 0 { b.put(r, i * 2) }
+        if i % 65 != 3 && !(i >= 2048 && i < 3072) { c.put(r, i * 3) }
+        if i % 2 == 0 || i > 4000 { d.put(r, i * 5) }
+        if i % 11 == 0 { let _ = off.put(r) }
+    }
+    blend(mut a, mut b, c, d, off)
+    for i in 0..5000u64 {
+        let hb = i < 200 || i % 7 == 0
+        let hc = i % 65 != 3 && !(i >= 2048 && i < 3072)
+        let hd = i % 2 == 0 || i > 4000
+        let (x, y) = (i, i * 2)
+        if hb { x += 1; y += 1 }
+        if hb && hc { x += i * 3; y += i * 3; x += y * i * 3 }
+        if hb && hc && hd && i % 11 != 0 { x += y + i * 3 + i * 5 + i }
+        assert a.at(rows[i]) == x
+        if hb { assert b.at(rows[i]) == y }
+    }
+    let n: u64 = 0
+    let sum: u64 = 0
+    grimoire.scan(d) { r, q => assert q == r.index() * 5; n += 1 }
+    grimoire.scan3(b, c, d) { r, _y, z, q => assert z == r.index() * 3; sum += q - q + 1 }
+    let at = grimoire.Cursor.new()
+    while at.next3(b, c, d) is .Some(_) { sum -= 1 }
+    assert n == grimoire.Store.count(d) && sum == 0
+}
+
+pub fn mark_even(mut num: grimoire.Paged<u64>, mut flag: grimoire.Tag, mut name: grimoire.Paged<str>, other: grimoire.Paged<u64>) {
+    grimoire.each(mut num) { r, mut n =>
+        n += other.at(r)
+        if n % 2 == 0 { let _ = flag.put(r); name.put(r, "even") }
+    }
+}
+test "a query's body can read and change the system's other stores" {
+    let w: World = Default.default()
+    let other: grimoire.Paged<u64> = Default.default()
+    for i in 0..300u64 { let r = w.ents.spawn(); w.num.put(r, i); other.put(r, 1) }
+    mark_even(mut w.num, mut w.flag, mut w.inner.name, other)
+    assert grimoire.Store.count(w.flag) == 150 && grimoire.Store.count(w.inner.name) == 150
+}
+
+@budget(max_heap_allocs: 0)
+priv fn settled(mut w: World, rows: Vec<grimoire.Row>) {
+    for r in rows { w.num.put(r, 1); let _ = w.flag.put(r) }
+    let at = grimoire.Cursor.new()
+    while at.next2(w.num, w.flag) is .Some(r) { let _ = w.num.drop(r); let _ = w.flag.drop(r) }
+    let r = w.ents.spawn()
+    w.num.put(r, 3)
+    grimoire.despawn(mut w, r)
+}
+test "nothing is allocated once the pages are there" {
+    let w: World = Default.default()
+    let rows: Vec<grimoire.Row> = []
+    for _ in 0..2000 { let r = w.ents.spawn(); rows.push(r); w.num.put(r, 0); let _ = w.flag.put(r) }
+    let spare = w.ents.spawn()
+    grimoire.despawn(mut w, spare)
+    settled(mut w, rows)
+    assert grimoire.Store.count(w) == 2000
+}

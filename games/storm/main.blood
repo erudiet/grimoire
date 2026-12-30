@@ -1,0 +1,17 @@
+namespace storm
+
+/// Runs until the storm has settled, then times its steps.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = Storm.new(125)
+    for _ in 0..3000 { s.step() }
+    let times: Vec<u64> = Vec.with_capacity(1000)
+    let before = std.perf.heap_allocs()
+    for _ in 0..1000 {
+        let t = std.perf.now_ns()
+        s.step()
+        times.push(std.perf.now_ns() - t)
+    }
+    let allocs = std.perf.heap_allocs() - before
+    times.sort()
+    std.sys.Stdio.write_out("alive=${grimoire.Store.count(s.w.ents)} hits=${s.landed} step: median=${times[500] / 1000}us p99=${times[990] / 1000}us  allocations in 1000 steps=$allocs  digest=${s.digest()}\n")?
+}

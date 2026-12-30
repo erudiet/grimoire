@@ -1,0 +1,6 @@
+/// A bullet storm: 100,000 short-lived entities with few components and no grid.
+Package {
+    name: "storm"
+    entry: "storm.main"
+    deps: [Dep { name: "grimoire" }]
+}
