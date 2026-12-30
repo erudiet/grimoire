@@ -1,7 +1,7 @@
 /// `grimoire_grid`: who is near a place, for worlds made with `grimoire`.
 Package {
     name: "grimoire_grid"
-    version: "0.3.0"
+    version: "0.4.0"
     caps: []
     deps: [Dep { name: "grimoire" }]
 }

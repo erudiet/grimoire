@@ -2,6 +2,16 @@ namespace storm
 
 /// Runs until the storm has settled, then times its steps.
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks } { run()? }
+}
+/// One number for a young storm at every one of its steps. Run it with `BLOOD_THREADS=1` and without.
+priv fn trail(steps: u64) -> u64 needs { std.tasks.Tasks } {
+    let s = Storm.new(125)
+    let all: u64 = 0
+    for _ in 0..steps { s.step(); all = (all ^ grimoire.digest(s.w)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29) }
+    all
+}
+priv fn run() needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let s = Storm.new(125)
     for _ in 0..3000 { s.step() }
     let times: Vec<u64> = Vec.with_capacity(1000)
@@ -30,4 +40,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
         if grimoire.digest(s.w) != grimoire.digest(back.w) { std.sys.Stdio.write_out("the loaded storm differs\n")? }
     }
     std.sys.Stdio.write_out("save=${save / 1000}us load=${load / 1000}us size=${size / 1024}KB digest=${grimoire.digest(s.w)}\n")?
+    std.sys.Stdio.write_out("threads=${std.tasks.Tasks.width()} every step of 500: ${trail(500)}\n")?
 }

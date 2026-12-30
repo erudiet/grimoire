@@ -1,36 +1,55 @@
 namespace storm.tests
 
 test "the same storm comes out the same twice" {
-    let a = storm.Storm.new(30)
-    let b = storm.Storm.new(30)
-    for _ in 0..150 { a.step(); b.step() }
-    assert grimoire.digest(a.w) == grimoire.digest(b.w) && a.w.landed.it == b.w.landed.it && a.w.landed.it > 0
+    provide { std.tasks.PoolTasks } {
+        let a = storm.Storm.new(30)
+        let b = storm.Storm.new(30)
+        for _ in 0..150 { a.step(); b.step() }
+        assert grimoire.digest(a.w) == grimoire.digest(b.w) && a.w.landed.it == b.w.landed.it && a.w.landed.it > 0
+    }
 }
 
 test "every bullet ends, and nothing is left of it" {
-    let s = storm.Storm.new(20)
-    for _ in 0..250 { s.step() }
-    let bullets = grimoire.Store.count(s.w.shot)
-    assert bullets > 0 && bullets <= 20 * 8 * 100
-    assert grimoire.Store.count(s.w.ents) == bullets + 20
-    assert grimoire.Store.count(s.w.pos) == bullets + 20 && grimoire.Store.count(s.w.vel) == bullets + 20
+    provide { std.tasks.PoolTasks } {
+        let s = storm.Storm.new(20)
+        for _ in 0..250 { s.step() }
+        let bullets = grimoire.Store.count(s.w.shot)
+        assert bullets > 0 && bullets <= 20 * 8 * 100
+        assert grimoire.Store.count(s.w.ents) == bullets + 20
+        assert grimoire.Store.count(s.w.pos) == bullets + 20 && grimoire.Store.count(s.w.vel) == bullets + 20
+    }
 }
 
 test "a ship that loses its hull is gone, and its bullets fly on" {
-    let s = storm.Storm.new(2)
-    s.step()
-    let at = grimoire.Cursor.new()
-    let .Some(ship) = at.next(s.w.hull) else { assert false; return }
-    let id = s.w.ents.id(ship)
-    s.w.hull.put(ship, 1)
-    let p = s.w.pos.get(ship)
-    let b = s.w.ents.spawn()
-    s.w.pos.put(b, p)
-    s.w.vel.put(b, storm.Vec2 {})
-    s.w.shot.put(b, storm.Shot { harm: 5 })
-    s.w.fades.put(b, s.w.step.it + 9)
-    let shots = grimoire.Store.count(s.w.shot)
-    s.step()
-    assert s.w.ents.find(id).is_none() && s.w.landed.it == 1
-    assert grimoire.Store.count(s.w.hull) == 1 && grimoire.Store.count(s.w.shot) >= shots + 15
+    provide { std.tasks.PoolTasks } {
+        let s = storm.Storm.new(2)
+        s.step()
+        let at = grimoire.Cursor.new()
+        let .Some(ship) = at.next(s.w.hull) else { assert false; return }
+        let id = s.w.ents.id(ship)
+        s.w.hull.put(ship, 1)
+        let p = s.w.pos.get(ship)
+        let b = s.w.ents.spawn()
+        s.w.pos.put(b, p)
+        s.w.vel.put(b, storm.Vec2 {})
+        s.w.shot.put(b, storm.Shot { harm: 5 })
+        s.w.fades.put(b, s.w.step.it + 9)
+        let shots = grimoire.Store.count(s.w.shot)
+        s.step()
+        assert s.w.ents.find(id).is_none() && s.w.landed.it == 1
+        assert grimoire.Store.count(s.w.hull) == 1 && grimoire.Store.count(s.w.shot) >= shots + 15
+    }
+}
+
+/// The digest after every step.
+pub fn digests(steps: u64) -> Vec<u64> needs { std.tasks.Tasks } {
+    let s = storm.Storm.new(60)
+    let out: Vec<u64> = []
+    for _ in 0..steps { s.step(); out.push(grimoire.digest(s.w)) }
+    out
+}
+test "threads change nothing, at any step" {
+    let alone = provide { std.tasks.Tasks.Deterministic } { digests(150) }
+    let pooled = provide { std.tasks.PoolTasks } { digests(150) }
+    assert alone.len() == 150 && alone == pooled
 }

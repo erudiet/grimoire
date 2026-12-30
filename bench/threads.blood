@@ -1,0 +1,47 @@
+// Times work shared out over threads against the same work on one. Set `BLOOD_THREADS` to choose how many.
+namespace bench.threads
+
+/// About as light as a system gets.
+@inline priv fn light(mut p: bench.Vec3, v: bench.Vec3) { p.x += v.x; p.y += v.y; p.z += v.z }
+/// Pulls towards the middle, with a root and a division.
+@inline priv fn heavy(mut p: bench.Vec3, v: bench.Vec3) {
+    let far = (p.x * p.x + p.y * p.y + p.z * p.z + 1.0).sqrt()
+    let pull = if far > 100.0 { 0.5 / far } else { 0.1 / (far * far + v.x) }
+    p.x += v.x - p.x * pull; p.y += v.y - p.y * pull; p.z += v.z - p.z * pull
+}
+@inline(never) pub fn heavy_one(mut pos: grimoire.Paged<bench.Vec3>, vel: grimoire.Paged<bench.Vec3>) {
+    grimoire.each2(mut pos, vel) { _r, mut p, v => heavy(mut p, v) }
+}
+@inline(never) pub fn light_all(mut pos: grimoire.Paged<bench.Vec3>, vel: grimoire.Paged<bench.Vec3>) needs { std.tasks.Tasks } {
+    let _ = grimoire.share<bench.Vec3, ()>(mut pos) { mut ps => std.tasks.par_for_chunks_mut(mut ps, grimoire.CHUNK) { _i, mut mine =>
+        grimoire.each2_in(mut mine, vel) { _r, mut p, v, mut _out => light(mut p, v) } } }
+}
+@inline(never) pub fn heavy_all(mut pos: grimoire.Paged<bench.Vec3>, vel: grimoire.Paged<bench.Vec3>) needs { std.tasks.Tasks } {
+    let _ = grimoire.share<bench.Vec3, ()>(mut pos) { mut ps => std.tasks.par_for_chunks_mut(mut ps, grimoire.CHUNK) { _i, mut mine =>
+        grimoire.each2_in(mut mine, vel) { _r, mut p, v, mut _out => heavy(mut p, v) } } }
+}
+@inline(never) pub fn both(mut a: grimoire.Paged<bench.Vec3>, mut b: grimoire.Paged<bench.Vec3>, vel: grimoire.Paged<bench.Vec3>) needs { std.tasks.Tasks } {
+    grimoire.together2(mut a, mut b) { mut jobs => std.tasks.par_for_chunks_mut(mut jobs, 1) { _i, mut mine =>
+        grimoire.job2(mut mine, { mut s => heavy_one(mut s, vel) }, { mut s => heavy_one(mut s, vel) }) } }
+}
+
+priv fn compare(n: u64) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let ents: grimoire.Entities = Default.default()
+    let (a, b, vel): (grimoire.Paged<bench.Vec3>, grimoire.Paged<bench.Vec3>, grimoire.Paged<bench.Vec3>) = (Default.default(), Default.default(), Default.default())
+    for i in 0..n { let r = ents.spawn(); a.put(r, bench.Vec3 { x: i.to_f32() }); b.put(r, bench.Vec3 {}); vel.put(r, bench.Vec3 { x: 1.0, y: 2.0, z: 3.0 }) }
+    let m = std.u64.MAX
+    let (l1, ln, h1, hn, t1, tn) = (m, m, m, m, m, m)
+    for _ in 0..std.num.max(50, 20_000_000 / n) {
+        let c = std.perf.now_ns()
+        bench.drift(mut a, vel); c = bench.best(mut l1, c)
+        light_all(mut a, vel); c = bench.best(mut ln, c)
+        heavy_one(mut a, vel); c = bench.best(mut h1, c)
+        heavy_all(mut a, vel); c = bench.best(mut hn, c)
+        heavy_one(mut a, vel); heavy_one(mut b, vel); c = bench.best(mut t1, c)
+        both(mut a, mut b, vel); let _ = bench.best(mut tn, c)
+    }
+    std.sys.Stdio.write_out("$n on ${std.tasks.Tasks.width()} threads, in ns, one against all: light=$l1/$ln heavy=$h1/$hn two systems=$t1/$tn\n")?
+}
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks } { for n in [4_000u64, 10_000, 30_000, 100_000, 1_000_000] { compare(n)? } }
+}

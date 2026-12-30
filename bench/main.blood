@@ -43,6 +43,10 @@ pub fn best(mut b: u64, t: u64) -> u64 { let now = std.perf.now_ns(); b = std.nu
 @inline(never) pub fn drift(mut pos: grimoire.Paged<Vec3>, vel: grimoire.Paged<Vec3>) {
     grimoire.each2(mut pos, vel) { _r, mut p, v => p.x += v.x; p.y += v.y; p.z += v.z }
 }
+/// A second system over the same two types. With one alone, a pass can look faster than it is in a game.
+@inline(never) pub fn sink(mut pos: grimoire.Paged<Vec3>, vel: grimoire.Paged<Vec3>) {
+    grimoire.each2(mut pos, vel) { _r, mut p, v => p.y -= v.z }
+}
 @inline(never) pub fn by_cursor(mut w: World) {
     let at = grimoire.Cursor.new()
     while at.next2(w.pos, w.vel) is .Some(r) {
@@ -92,6 +96,7 @@ pub fn compare(n: u64, shape: u64) needs { std.sys.Stdio } fails { std.sys.IoErr
         let c = std.perf.now_ns()
         t.drift(); c = best(mut td, c)
         drift(mut w.pos, w.vel); c = best(mut gd, c)
+        sink(mut w.pos, w.vel); c = std.perf.now_ns()
         by_cursor(mut w); c = best(mut gc, c)
         t.visit(table_ids); c = best(mut tr, c)
         visit(mut w, ids); c = best(mut gr, c)

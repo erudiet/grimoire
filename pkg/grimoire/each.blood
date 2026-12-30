@@ -9,8 +9,8 @@
 //     }
 //
 // Three things here look odd and are there for speed. Measure before you tidy them:
-//   - Everything is `@inline`, and calls `f` in one place only, because Blood refuses to inline it otherwise.
-//     Without it, two systems with the same component types share a copy that calls the body through a pointer.
+//   - Everything is `@inline(always)`, and calls `f` in one place only. With just `@inline`, two systems with the
+//     same component types share a copy that calls the body through a pointer, which is three times slower.
 //   - Rows are handed on in runs of neighbours, as slices, which is what lets the compiler use SIMD.
 //   - Row numbers are added without an overflow check, which would stop that. They always fit.
 namespace grimoire
@@ -21,246 +21,263 @@ namespace grimoire
 @inline priv fn after_run(m: u64, z: u64, len: u64) -> u64 {
     if len == 1 { m & (m - 1) } else if len == 64 { 0 } else { m & ~(((1 << len) - 1) << z) }
 }
+/// The words of one page. Copied, so that reading them needs no more checks.
+@inline priv fn page_mask(m: Mask, p: u64) -> [u64; 16] {
+    let out: [u64; 16] = [0; 16]
+    let from = m.words[p * PAGE_WORDS..(p + 1) * PAGE_WORDS]
+    for i in 0..PAGE_WORDS { out[i] = from[i] }
+    out
+}
 
 /// Changes `a` for everybody who has it.
-@inline pub fn each<A: std.Storable>(mut a: Paged<A>, f: (Row, mut A) -> () from {}) {
+@inline(always) pub fn each<A: std.Storable>(mut a: Paged<A>, f: (Row, mut A) -> () from {}) {
     each_where(mut a, { _i => std.u64.MAX }, f)
 }
 /// `each`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn each_where<A: std.Storable>(mut a: Paged<A>, want: u64 -> u64, f: (Row, mut A) -> () from {}) {
+@inline(always) pub fn each_where<A: std.Storable>(mut a: Paged<A>, want: u64 -> u64, f: (Row, mut A) -> () from {}) {
+    let nothing: () = ()
     for p in 0..a.pages.len() {
         if a.pages[p].is_empty() { continue }
-        each_page(p, mut a.pages[p], a.mask, want, f)
+        each_page(p, mut a.pages[p], page_mask(a.mask, p), mut nothing, want, { r, mut a, mut _n => f(r, mut a) })
     }
-}
-@inline priv fn each_page<A: std.Storable>(p: u64, mut as: [A], ma: Mask, want: u64 -> u64, f: (Row, mut A) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & want(w)
-        while m != 0 {
-            let z = m.trailing_zeros()
-            let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            each_run(((w << 6) + z).to_u32(), mut as[s..s + len], f)
-            m = after_run(m, z, len)
-        }
-    }
-}
-@inline priv fn each_run<A: std.Storable>(at: u32, mut as: [A], f: (Row, mut A) -> () from {}) {
-    for i in 0..as.len() { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i]) }
 }
 
 /// Changes `a` for everybody who has both, given each one's `b`.
-@inline pub fn each2<A: std.Storable, B: std.Storable>(mut a: Paged<A>, b: Paged<B>, f: (Row, mut A, B) -> () from {}) {
+@inline(always) pub fn each2<A: std.Storable, B: std.Storable>(mut a: Paged<A>, b: Paged<B>, f: (Row, mut A, B) -> () from {}) {
     each2_where(mut a, b, { _i => std.u64.MAX }, f)
 }
 /// `each2`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn each2_where<A: std.Storable, B: std.Storable>(mut a: Paged<A>, b: Paged<B>, want: u64 -> u64, f: (Row, mut A, B) -> () from {}) {
+@inline(always) pub fn each2_where<A: std.Storable, B: std.Storable>(mut a: Paged<A>, b: Paged<B>, want: u64 -> u64, f: (Row, mut A, B) -> () from {}) {
+    let nothing: () = ()
     for p in 0..std.num.min(a.pages.len(), b.pages.len()) {
         if a.pages[p].is_empty() || b.pages[p].is_empty() { continue }
-        each2_page(p, mut a.pages[p], b.pages[p], a.mask, b.mask, want, f)
+        each2_page(p, mut a.pages[p], b.pages[p], page_mask(a.mask, p), page_mask(b.mask, p), mut nothing, want, { r, mut a, b, mut _n => f(r, mut a, b) })
     }
-}
-@inline priv fn each2_page<A: std.Storable, B: std.Storable>(p: u64, mut as: [A], bs: [B], ma: Mask, mb: Mask, want: u64 -> u64, f: (Row, mut A, B) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & mb.words[w] & want(w)
-        while m != 0 {
-            let z = m.trailing_zeros()
-            let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            each2_run(((w << 6) + z).to_u32(), mut as[s..s + len], bs[s..s + len], f)
-            m = after_run(m, z, len)
-        }
-    }
-}
-@inline priv fn each2_run<A: std.Storable, B: std.Storable>(at: u32, mut as: [A], bs: [B], f: (Row, mut A, B) -> () from {}) {
-    for i in 0..std.num.min(as.len(), bs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], bs[i]) }
 }
 
 /// Changes `a` for everybody who has all three.
-@inline pub fn each3<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, f: (Row, mut A, B, C) -> () from {}) {
+@inline(always) pub fn each3<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, f: (Row, mut A, B, C) -> () from {}) {
     each3_where(mut a, b, c, { _i => std.u64.MAX }, f)
 }
 /// `each3`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn each3_where<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, mut A, B, C) -> () from {}) {
+@inline(always) pub fn each3_where<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, mut A, B, C) -> () from {}) {
+    let nothing: () = ()
     for p in 0..std.num.min(std.num.min(a.pages.len(), b.pages.len()), c.pages.len()) {
         if a.pages[p].is_empty() || b.pages[p].is_empty() || c.pages[p].is_empty() { continue }
-        each3_page(p, mut a.pages[p], b.pages[p], c.pages[p], a.mask, b.mask, c.mask, want, f)
+        each3_page(p, mut a.pages[p], b.pages[p], c.pages[p], page_mask(a.mask, p), page_mask(b.mask, p), page_mask(c.mask, p), mut nothing, want, { r, mut a, b, c, mut _n => f(r, mut a, b, c) })
     }
-}
-@inline priv fn each3_page<A: std.Storable, B: std.Storable, C: std.Storable>(p: u64, mut as: [A], bs: [B], cs: [C], ma: Mask, mb: Mask, mc: Mask, want: u64 -> u64, f: (Row, mut A, B, C) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & mb.words[w] & mc.words[w] & want(w)
-        while m != 0 {
-            let z = m.trailing_zeros()
-            let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            each3_run(((w << 6) + z).to_u32(), mut as[s..s + len], bs[s..s + len], cs[s..s + len], f)
-            m = after_run(m, z, len)
-        }
-    }
-}
-@inline priv fn each3_run<A: std.Storable, B: std.Storable, C: std.Storable>(at: u32, mut as: [A], bs: [B], cs: [C], f: (Row, mut A, B, C) -> () from {}) {
-    for i in 0..std.num.min(std.num.min(as.len(), bs.len()), cs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], bs[i], cs[i]) }
 }
 
 /// Changes `a` for everybody who has all four.
-@inline pub fn each4<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, d: Paged<D>, f: (Row, mut A, B, C, D) -> () from {}) {
+@inline(always) pub fn each4<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, d: Paged<D>, f: (Row, mut A, B, C, D) -> () from {}) {
     each4_where(mut a, b, c, d, { _i => std.u64.MAX }, f)
 }
 /// `each4`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn each4_where<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, d: Paged<D>, want: u64 -> u64, f: (Row, mut A, B, C, D) -> () from {}) {
+@inline(always) pub fn each4_where<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, d: Paged<D>, want: u64 -> u64, f: (Row, mut A, B, C, D) -> () from {}) {
+    let nothing: () = ()
     for p in 0..std.num.min(std.num.min(std.num.min(a.pages.len(), b.pages.len()), c.pages.len()), d.pages.len()) {
         if a.pages[p].is_empty() || b.pages[p].is_empty() || c.pages[p].is_empty() || d.pages[p].is_empty() { continue }
-        each4_page(p, mut a.pages[p], b.pages[p], c.pages[p], d.pages[p], a.mask, b.mask, c.mask, d.mask, want, f)
+        each4_page(p, mut a.pages[p], b.pages[p], c.pages[p], d.pages[p], page_mask(a.mask, p), page_mask(b.mask, p), page_mask(c.mask, p), page_mask(d.mask, p), mut nothing, want, { r, mut a, b, c, d, mut _n => f(r, mut a, b, c, d) })
     }
-}
-@inline priv fn each4_page<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(p: u64, mut as: [A], bs: [B], cs: [C], ds: [D], ma: Mask, mb: Mask, mc: Mask, md: Mask, want: u64 -> u64, f: (Row, mut A, B, C, D) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & mb.words[w] & mc.words[w] & md.words[w] & want(w)
-        while m != 0 {
-            let z = m.trailing_zeros()
-            let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            each4_run(((w << 6) + z).to_u32(), mut as[s..s + len], bs[s..s + len], cs[s..s + len], ds[s..s + len], f)
-            m = after_run(m, z, len)
-        }
-    }
-}
-@inline priv fn each4_run<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(at: u32, mut as: [A], bs: [B], cs: [C], ds: [D], f: (Row, mut A, B, C, D) -> () from {}) {
-    for i in 0..std.num.min(std.num.min(std.num.min(as.len(), bs.len()), cs.len()), ds.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], bs[i], cs[i], ds[i]) }
 }
 
 /// Changes `a` and `b` together, for everybody who has both.
-@inline pub fn each2_mut2<A: std.Storable, B: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, f: (Row, mut A, mut B) -> () from {}) {
+@inline(always) pub fn each2_mut2<A: std.Storable, B: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, f: (Row, mut A, mut B) -> () from {}) {
     each2_mut2_where(mut a, mut b, { _i => std.u64.MAX }, f)
 }
 /// `each2_mut2`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn each2_mut2_where<A: std.Storable, B: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, want: u64 -> u64, f: (Row, mut A, mut B) -> () from {}) {
+@inline(always) pub fn each2_mut2_where<A: std.Storable, B: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, want: u64 -> u64, f: (Row, mut A, mut B) -> () from {}) {
+    let nothing: () = ()
     for p in 0..std.num.min(a.pages.len(), b.pages.len()) {
         if a.pages[p].is_empty() || b.pages[p].is_empty() { continue }
-        each2_mut2_page(p, mut a.pages[p], mut b.pages[p], a.mask, b.mask, want, f)
+        each2_mut2_page(p, mut a.pages[p], mut b.pages[p], page_mask(a.mask, p), page_mask(b.mask, p), mut nothing, want, { r, mut a, mut b, mut _n => f(r, mut a, mut b) })
     }
-}
-@inline priv fn each2_mut2_page<A: std.Storable, B: std.Storable>(p: u64, mut as: [A], mut bs: [B], ma: Mask, mb: Mask, want: u64 -> u64, f: (Row, mut A, mut B) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & mb.words[w] & want(w)
-        while m != 0 {
-            let z = m.trailing_zeros()
-            let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            each2_mut2_run(((w << 6) + z).to_u32(), mut as[s..s + len], mut bs[s..s + len], f)
-            m = after_run(m, z, len)
-        }
-    }
-}
-@inline priv fn each2_mut2_run<A: std.Storable, B: std.Storable>(at: u32, mut as: [A], mut bs: [B], f: (Row, mut A, mut B) -> () from {}) {
-    for i in 0..std.num.min(as.len(), bs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], mut bs[i]) }
 }
 
 /// Changes `a` and `b` together, for everybody who has all three.
-@inline pub fn each3_mut2<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, c: Paged<C>, f: (Row, mut A, mut B, C) -> () from {}) {
+@inline(always) pub fn each3_mut2<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, c: Paged<C>, f: (Row, mut A, mut B, C) -> () from {}) {
     each3_mut2_where(mut a, mut b, c, { _i => std.u64.MAX }, f)
 }
 /// `each3_mut2`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn each3_mut2_where<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, mut A, mut B, C) -> () from {}) {
+@inline(always) pub fn each3_mut2_where<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, mut A, mut B, C) -> () from {}) {
+    let nothing: () = ()
     for p in 0..std.num.min(std.num.min(a.pages.len(), b.pages.len()), c.pages.len()) {
         if a.pages[p].is_empty() || b.pages[p].is_empty() || c.pages[p].is_empty() { continue }
-        each3_mut2_page(p, mut a.pages[p], mut b.pages[p], c.pages[p], a.mask, b.mask, c.mask, want, f)
+        each3_mut2_page(p, mut a.pages[p], mut b.pages[p], c.pages[p], page_mask(a.mask, p), page_mask(b.mask, p), page_mask(c.mask, p), mut nothing, want, { r, mut a, mut b, c, mut _n => f(r, mut a, mut b, c) })
     }
-}
-@inline priv fn each3_mut2_page<A: std.Storable, B: std.Storable, C: std.Storable>(p: u64, mut as: [A], mut bs: [B], cs: [C], ma: Mask, mb: Mask, mc: Mask, want: u64 -> u64, f: (Row, mut A, mut B, C) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & mb.words[w] & mc.words[w] & want(w)
-        while m != 0 {
-            let z = m.trailing_zeros()
-            let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            each3_mut2_run(((w << 6) + z).to_u32(), mut as[s..s + len], mut bs[s..s + len], cs[s..s + len], f)
-            m = after_run(m, z, len)
-        }
-    }
-}
-@inline priv fn each3_mut2_run<A: std.Storable, B: std.Storable, C: std.Storable>(at: u32, mut as: [A], mut bs: [B], cs: [C], f: (Row, mut A, mut B, C) -> () from {}) {
-    for i in 0..std.num.min(std.num.min(as.len(), bs.len()), cs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], mut bs[i], cs[i]) }
 }
 
 /// Reads `a` for everybody who has it.
-@inline pub fn scan<A: std.Storable>(a: Paged<A>, f: (Row, A) -> () from {}) {
+@inline(always) pub fn scan<A: std.Storable>(a: Paged<A>, f: (Row, A) -> () from {}) {
     scan_where(a, { _i => std.u64.MAX }, f)
 }
 /// `scan`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn scan_where<A: std.Storable>(a: Paged<A>, want: u64 -> u64, f: (Row, A) -> () from {}) {
+@inline(always) pub fn scan_where<A: std.Storable>(a: Paged<A>, want: u64 -> u64, f: (Row, A) -> () from {}) {
+    let nothing: () = ()
     for p in 0..a.pages.len() {
         if a.pages[p].is_empty() { continue }
-        scan_page(p, a.pages[p], a.mask, want, f)
+        scan_page(p, a.pages[p], page_mask(a.mask, p), mut nothing, want, { r, a, mut _n => f(r, a) })
     }
-}
-@inline priv fn scan_page<A: std.Storable>(p: u64, as: [A], ma: Mask, want: u64 -> u64, f: (Row, A) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & want(w)
-        while m != 0 {
-            let z = m.trailing_zeros()
-            let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            scan_run(((w << 6) + z).to_u32(), as[s..s + len], f)
-            m = after_run(m, z, len)
-        }
-    }
-}
-@inline priv fn scan_run<A: std.Storable>(at: u32, as: [A], f: (Row, A) -> () from {}) {
-    for i in 0..as.len() { f(Row { slot: at.wrapping_add(i.to_u32()) }, as[i]) }
 }
 
 /// Reads both for everybody who has both.
-@inline pub fn scan2<A: std.Storable, B: std.Storable>(a: Paged<A>, b: Paged<B>, f: (Row, A, B) -> () from {}) {
+@inline(always) pub fn scan2<A: std.Storable, B: std.Storable>(a: Paged<A>, b: Paged<B>, f: (Row, A, B) -> () from {}) {
     scan2_where(a, b, { _i => std.u64.MAX }, f)
 }
 /// `scan2`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn scan2_where<A: std.Storable, B: std.Storable>(a: Paged<A>, b: Paged<B>, want: u64 -> u64, f: (Row, A, B) -> () from {}) {
+@inline(always) pub fn scan2_where<A: std.Storable, B: std.Storable>(a: Paged<A>, b: Paged<B>, want: u64 -> u64, f: (Row, A, B) -> () from {}) {
+    let nothing: () = ()
     for p in 0..std.num.min(a.pages.len(), b.pages.len()) {
         if a.pages[p].is_empty() || b.pages[p].is_empty() { continue }
-        scan2_page(p, a.pages[p], b.pages[p], a.mask, b.mask, want, f)
+        scan2_page(p, a.pages[p], b.pages[p], page_mask(a.mask, p), page_mask(b.mask, p), mut nothing, want, { r, a, b, mut _n => f(r, a, b) })
     }
-}
-@inline priv fn scan2_page<A: std.Storable, B: std.Storable>(p: u64, as: [A], bs: [B], ma: Mask, mb: Mask, want: u64 -> u64, f: (Row, A, B) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & mb.words[w] & want(w)
-        while m != 0 {
-            let z = m.trailing_zeros()
-            let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            scan2_run(((w << 6) + z).to_u32(), as[s..s + len], bs[s..s + len], f)
-            m = after_run(m, z, len)
-        }
-    }
-}
-@inline priv fn scan2_run<A: std.Storable, B: std.Storable>(at: u32, as: [A], bs: [B], f: (Row, A, B) -> () from {}) {
-    for i in 0..std.num.min(as.len(), bs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, as[i], bs[i]) }
 }
 
 /// Reads all three for everybody who has all three.
-@inline pub fn scan3<A: std.Storable, B: std.Storable, C: std.Storable>(a: Paged<A>, b: Paged<B>, c: Paged<C>, f: (Row, A, B, C) -> () from {}) {
+@inline(always) pub fn scan3<A: std.Storable, B: std.Storable, C: std.Storable>(a: Paged<A>, b: Paged<B>, c: Paged<C>, f: (Row, A, B, C) -> () from {}) {
     scan3_where(a, b, c, { _i => std.u64.MAX }, f)
 }
 /// `scan3`, for those whose bit is set in what `want` returns for their word.
-@inline pub fn scan3_where<A: std.Storable, B: std.Storable, C: std.Storable>(a: Paged<A>, b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, A, B, C) -> () from {}) {
+@inline(always) pub fn scan3_where<A: std.Storable, B: std.Storable, C: std.Storable>(a: Paged<A>, b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, A, B, C) -> () from {}) {
+    let nothing: () = ()
     for p in 0..std.num.min(std.num.min(a.pages.len(), b.pages.len()), c.pages.len()) {
         if a.pages[p].is_empty() || b.pages[p].is_empty() || c.pages[p].is_empty() { continue }
-        scan3_page(p, a.pages[p], b.pages[p], c.pages[p], a.mask, b.mask, c.mask, want, f)
+        scan3_page(p, a.pages[p], b.pages[p], c.pages[p], page_mask(a.mask, p), page_mask(b.mask, p), page_mask(c.mask, p), mut nothing, want, { r, a, b, c, mut _n => f(r, a, b, c) })
     }
 }
-@inline priv fn scan3_page<A: std.Storable, B: std.Storable, C: std.Storable>(p: u64, as: [A], bs: [B], cs: [C], ma: Mask, mb: Mask, mc: Mask, want: u64 -> u64, f: (Row, A, B, C) -> () from {}) {
-    for w in p * PAGE_WORDS..(p + 1) * PAGE_WORDS {
-        let m = ma.words[w] & mb.words[w] & mc.words[w] & want(w)
+
+@inline(always) priv fn each_page<A: std.Storable, O: std.Storable>(p: u64, mut as: [A], ma: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, mut A, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & want(p * PAGE_WORDS + i)
         while m != 0 {
             let z = m.trailing_zeros()
             let len = run_length(m >> z)
-            let s = (w << 6 & 1023) + z
-            scan3_run(((w << 6) + z).to_u32(), as[s..s + len], bs[s..s + len], cs[s..s + len], f)
+            let s = (i << 6) + z
+            each_run(((p << 10) + s).to_u32(), mut as[s..s + len], mut out, f)
             m = after_run(m, z, len)
         }
     }
 }
-@inline priv fn scan3_run<A: std.Storable, B: std.Storable, C: std.Storable>(at: u32, as: [A], bs: [B], cs: [C], f: (Row, A, B, C) -> () from {}) {
-    for i in 0..std.num.min(std.num.min(as.len(), bs.len()), cs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, as[i], bs[i], cs[i]) }
+@inline(always) priv fn each_run<A: std.Storable, O: std.Storable>(at: u32, mut as: [A], mut out: O, f: (Row, mut A, mut O) -> () from {}) {
+    for i in 0..as.len() { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], mut out) }
+}
+@inline(always) priv fn each2_page<A: std.Storable, B: std.Storable, O: std.Storable>(p: u64, mut as: [A], bs: [B], ma: [u64; 16], mb: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, mut A, B, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & mb[i] & want(p * PAGE_WORDS + i)
+        while m != 0 {
+            let z = m.trailing_zeros()
+            let len = run_length(m >> z)
+            let s = (i << 6) + z
+            each2_run(((p << 10) + s).to_u32(), mut as[s..s + len], bs[s..s + len], mut out, f)
+            m = after_run(m, z, len)
+        }
+    }
+}
+@inline(always) priv fn each2_run<A: std.Storable, B: std.Storable, O: std.Storable>(at: u32, mut as: [A], bs: [B], mut out: O, f: (Row, mut A, B, mut O) -> () from {}) {
+    for i in 0..std.num.min(as.len(), bs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], bs[i], mut out) }
+}
+@inline(always) priv fn each3_page<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(p: u64, mut as: [A], bs: [B], cs: [C], ma: [u64; 16], mb: [u64; 16], mc: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, mut A, B, C, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & mb[i] & mc[i] & want(p * PAGE_WORDS + i)
+        while m != 0 {
+            let z = m.trailing_zeros()
+            let len = run_length(m >> z)
+            let s = (i << 6) + z
+            each3_run(((p << 10) + s).to_u32(), mut as[s..s + len], bs[s..s + len], cs[s..s + len], mut out, f)
+            m = after_run(m, z, len)
+        }
+    }
+}
+@inline(always) priv fn each3_run<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(at: u32, mut as: [A], bs: [B], cs: [C], mut out: O, f: (Row, mut A, B, C, mut O) -> () from {}) {
+    for i in 0..std.num.min(std.num.min(as.len(), bs.len()), cs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], bs[i], cs[i], mut out) }
+}
+@inline(always) priv fn each4_page<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable, O: std.Storable>(p: u64, mut as: [A], bs: [B], cs: [C], ds: [D], ma: [u64; 16], mb: [u64; 16], mc: [u64; 16], md: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, mut A, B, C, D, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & mb[i] & mc[i] & md[i] & want(p * PAGE_WORDS + i)
+        while m != 0 {
+            let z = m.trailing_zeros()
+            let len = run_length(m >> z)
+            let s = (i << 6) + z
+            each4_run(((p << 10) + s).to_u32(), mut as[s..s + len], bs[s..s + len], cs[s..s + len], ds[s..s + len], mut out, f)
+            m = after_run(m, z, len)
+        }
+    }
+}
+@inline(always) priv fn each4_run<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable, O: std.Storable>(at: u32, mut as: [A], bs: [B], cs: [C], ds: [D], mut out: O, f: (Row, mut A, B, C, D, mut O) -> () from {}) {
+    for i in 0..std.num.min(std.num.min(std.num.min(as.len(), bs.len()), cs.len()), ds.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], bs[i], cs[i], ds[i], mut out) }
+}
+@inline(always) priv fn each2_mut2_page<A: std.Storable, B: std.Storable, O: std.Storable>(p: u64, mut as: [A], mut bs: [B], ma: [u64; 16], mb: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, mut A, mut B, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & mb[i] & want(p * PAGE_WORDS + i)
+        while m != 0 {
+            let z = m.trailing_zeros()
+            let len = run_length(m >> z)
+            let s = (i << 6) + z
+            each2_mut2_run(((p << 10) + s).to_u32(), mut as[s..s + len], mut bs[s..s + len], mut out, f)
+            m = after_run(m, z, len)
+        }
+    }
+}
+@inline(always) priv fn each2_mut2_run<A: std.Storable, B: std.Storable, O: std.Storable>(at: u32, mut as: [A], mut bs: [B], mut out: O, f: (Row, mut A, mut B, mut O) -> () from {}) {
+    for i in 0..std.num.min(as.len(), bs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], mut bs[i], mut out) }
+}
+@inline(always) priv fn each3_mut2_page<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(p: u64, mut as: [A], mut bs: [B], cs: [C], ma: [u64; 16], mb: [u64; 16], mc: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, mut A, mut B, C, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & mb[i] & mc[i] & want(p * PAGE_WORDS + i)
+        while m != 0 {
+            let z = m.trailing_zeros()
+            let len = run_length(m >> z)
+            let s = (i << 6) + z
+            each3_mut2_run(((p << 10) + s).to_u32(), mut as[s..s + len], mut bs[s..s + len], cs[s..s + len], mut out, f)
+            m = after_run(m, z, len)
+        }
+    }
+}
+@inline(always) priv fn each3_mut2_run<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(at: u32, mut as: [A], mut bs: [B], cs: [C], mut out: O, f: (Row, mut A, mut B, C, mut O) -> () from {}) {
+    for i in 0..std.num.min(std.num.min(as.len(), bs.len()), cs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, mut as[i], mut bs[i], cs[i], mut out) }
+}
+@inline(always) priv fn scan_page<A: std.Storable, O: std.Storable>(p: u64, as: [A], ma: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, A, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & want(p * PAGE_WORDS + i)
+        while m != 0 {
+            let z = m.trailing_zeros()
+            let len = run_length(m >> z)
+            let s = (i << 6) + z
+            scan_run(((p << 10) + s).to_u32(), as[s..s + len], mut out, f)
+            m = after_run(m, z, len)
+        }
+    }
+}
+@inline(always) priv fn scan_run<A: std.Storable, O: std.Storable>(at: u32, as: [A], mut out: O, f: (Row, A, mut O) -> () from {}) {
+    for i in 0..as.len() { f(Row { slot: at.wrapping_add(i.to_u32()) }, as[i], mut out) }
+}
+@inline(always) priv fn scan2_page<A: std.Storable, B: std.Storable, O: std.Storable>(p: u64, as: [A], bs: [B], ma: [u64; 16], mb: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, A, B, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & mb[i] & want(p * PAGE_WORDS + i)
+        while m != 0 {
+            let z = m.trailing_zeros()
+            let len = run_length(m >> z)
+            let s = (i << 6) + z
+            scan2_run(((p << 10) + s).to_u32(), as[s..s + len], bs[s..s + len], mut out, f)
+            m = after_run(m, z, len)
+        }
+    }
+}
+@inline(always) priv fn scan2_run<A: std.Storable, B: std.Storable, O: std.Storable>(at: u32, as: [A], bs: [B], mut out: O, f: (Row, A, B, mut O) -> () from {}) {
+    for i in 0..std.num.min(as.len(), bs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, as[i], bs[i], mut out) }
+}
+@inline(always) priv fn scan3_page<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(p: u64, as: [A], bs: [B], cs: [C], ma: [u64; 16], mb: [u64; 16], mc: [u64; 16], mut out: O, want: u64 -> u64, f: (Row, A, B, C, mut O) -> () from {}) {
+    for i in 0..PAGE_WORDS {
+        let m = ma[i] & mb[i] & mc[i] & want(p * PAGE_WORDS + i)
+        while m != 0 {
+            let z = m.trailing_zeros()
+            let len = run_length(m >> z)
+            let s = (i << 6) + z
+            scan3_run(((p << 10) + s).to_u32(), as[s..s + len], bs[s..s + len], cs[s..s + len], mut out, f)
+            m = after_run(m, z, len)
+        }
+    }
+}
+@inline(always) priv fn scan3_run<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(at: u32, as: [A], bs: [B], cs: [C], mut out: O, f: (Row, A, B, C, mut O) -> () from {}) {
+    for i in 0..std.num.min(std.num.min(as.len(), bs.len()), cs.len()) { f(Row { slot: at.wrapping_add(i.to_u32()) }, as[i], bs[i], cs[i], mut out) }
 }

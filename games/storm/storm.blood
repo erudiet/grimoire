@@ -1,6 +1,7 @@
 // A bullet storm. Ships turn slowly and fire rings of bullets, and a bullet ends when it hits a ship or gets old.
 // It is here to keep `grimoire` honest: a hundred thousand entities that each live for a hundred steps, free
-// movement, and no tiles, players or clock.
+// movement, and no tiles, players or clock. Looking for hits uses every thread there is, and the storm comes out the same
+// with any number of them.
 namespace storm
 
 @derive(Copy, Default, grimoire.Data) pub struct Vec2 { pub x: f32 = 0.0, pub y: f32 = 0.0 }
@@ -59,7 +60,7 @@ pub fn Storm.new(ships: u64) -> Storm {
 priv fn roll(mut s: u64) -> f32 { s ^= s << 13; s ^= s >> 7; s ^= s << 17; (s >> 40).to_f32() / 16777216.0 }
 
 /// One step of the whole game, in the order it reads.
-pub fn Storm.step(mut s: Storm) {
+pub fn Storm.step(mut s: Storm) needs { std.tasks.Tasks } {
     s.w.step.it += 1
     s.fire()
     drift(mut s.w.pos, s.w.vel)
@@ -101,7 +102,7 @@ priv fn wave(u: f32) -> f32 {
     if v < 0.5 { 16.0 * v * (0.5 - v) } else { -16.0 * (v - 0.5) * (1.0 - v) }
 }
 
-/// Everything moves, and comes back on the other side.
+/// Everything moves, and comes back on the other side. It takes 25 microseconds, too little to share out.
 pub fn drift(mut pos: grimoire.Paged<Vec2>, vel: grimoire.Paged<Vec2>) {
     grimoire.each2(mut pos, vel) { _r, mut p, v => p.x = wrap(p.x + v.x); p.y = wrap(p.y + v.y) }
 }
@@ -125,17 +126,23 @@ priv fn Storm.find_ships(mut s: Storm) {
     }
 }
 
-/// A bullet hits the first ship in row order that it is inside of, other than the one that fired it.
-pub fn strike(pos: grimoire.Paged<Vec2>, shot: grimoire.Paged<Shot>, ents: grimoire.Entities, cells: Vec<Vec<grimoire.Row>>, mut hits: grimoire.Queue<Hit>, mut dead: grimoire.Mask) {
-    grimoire.scan2(pos, shot) { r, p, b =>
-        for ship in cells[cell(p.y) * CELLS + cell(p.x)] {
-            let q = pos.at(ship)
-            if (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y) < RADIUS * RADIUS && ents.id(ship) != b.by {
-                if dead.add(r) { hits.send(Hit { ship, harm: b.harm }) }
-                break
+/// A bullet hits the first ship in row order that it is inside of, other than the one that fired it. The threads only
+/// look. What they found is dealt with afterwards, in row order.
+pub fn strike(pos: grimoire.Paged<Vec2>, shot: grimoire.Paged<Shot>, ents: grimoire.Entities, cells: Vec<Vec<grimoire.Row>>, mut hits: grimoire.Queue<Hit>, mut dead: grimoire.Mask) needs { std.tasks.Tasks } {
+    let found = grimoire.survey<Shot, Vec<(grimoire.Row, Hit)>>(shot) { mut parts =>
+        std.tasks.par_for_chunks_mut(mut parts, grimoire.CHUNK) { _i, mut mine =>
+            grimoire.scan2_in(mut mine, pos, shot) { r, p, b, mut out =>
+                for ship in cells[cell(p.y) * CELLS + cell(p.x)] {
+                    let q = pos.at(ship)
+                    if (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y) < RADIUS * RADIUS && ents.id(ship) != b.by {
+                        out.push((r, Hit { ship, harm: b.harm }))
+                        break
+                    }
+                }
             }
         }
     }
+    for page in found { for (r, h) in page { if dead.add(r) { hits.send(h) } } }
 }
 
 priv fn Storm.hurt(mut s: Storm) {

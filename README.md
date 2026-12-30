@@ -214,12 +214,49 @@ Snapshots go by the names of stores and fields. A new store or field starts with
 
 A loaded world goes on exactly as the original would have, and a snapshot has the same bytes on every machine. Damaged and forged files are refused.
 
+## Threads
+
+`share` splits a store's pages over the threads, and each thread changes its own. They can read any other store. Whatever a thread wants to tell goes in `out`, and `share` returns those in row order. So the outcome is the same with one thread, with twelve, and in Wasm, which has one.
+
+```blood
+/// Everybody burns, and those who are out of health come back in row order.
+pub fn burn(mut health: grimoire.Paged<u32>, heat: grimoire.Paged<u32>) -> Vec<Vec<grimoire.Row>> needs { std.tasks.Tasks } {
+    grimoire.share<u32, Vec<grimoire.Row>>(mut health) { mut parts =>
+        std.tasks.par_for_chunks_mut(mut parts, grimoire.CHUNK) { _i, mut mine =>
+            grimoire.each2_in(mut mine, heat) { r, mut h, much, mut out =>
+                h = h.saturating_sub(much)
+                if h == 0 { out.push(r) }
+            }
+        }
+    }
+}
+```
+
+`share2` shares two stores, for the passes that change both. `survey` changes nothing and only looks. Every pass has a form for it: `each` becomes `each_in`, `scan2_where` becomes `scan2_where_in`.
+
+`together2` to `together4` run whole systems at once, each with a store or group of its own to change:
+
+```blood
+pub fn heal(mut health: grimoire.Paged<u32>) { grimoire.each(mut health) { _r, mut h => h += 1 } }
+
+pub fn move_and_heal(mut pos: grimoire.Paged<Vec2>, mut health: grimoire.Paged<u32>, vel: grimoire.Paged<Vec2>, stunned: grimoire.Tag) needs { std.tasks.Tasks } {
+    grimoire.together2(mut pos, mut health) { mut jobs =>
+        std.tasks.par_for_chunks_mut(mut jobs, 1) { _i, mut mine =>
+            grimoire.job2(mut mine, { mut p => drift(mut p, vel, stunned) }, { mut h => heal(mut h) })
+        }
+    }
+}
+```
+
+Handing out the work takes time too. A system that needs less than about 30 microseconds gains nothing, so measure before you share it. Start the game inside `provide { std.tasks.PoolTasks } { .. }`, and set `BLOOD_THREADS` to try another number of threads.
+
 ## Working on it
 
 ```sh
 blood test                            # tests, for both packages and both games
 blood run --release bench.main        # against tables, and the cost of everything else
-blood run --release storm.main        # the bullet storm
+blood run --release bench.threads.main  # one thread against all of them
+blood run --release storm.main        # the bullet storm, which must come out the same with any BLOOD_THREADS
 blood run --release tactics.main      # battles with undo, in two worlds that must stay the same
 ```
 

@@ -47,7 +47,7 @@ priv fn Tracked.room<T>(mut s: Tracked<T>, r: Row) {
     if s.marks[p].is_empty() { s.marks[p] = Vec.filled(PAGE, 0) }
 }
 /// Changes an entity's value in place, and says whether it had one.
-@inline pub fn Tracked.edit<T: std.Storable>(mut s: Tracked<T>, r: Row, f: (mut T) -> () from {}) -> bool {
+@inline(always) pub fn Tracked.edit<T: std.Storable>(mut s: Tracked<T>, r: Row, f: (mut T) -> () from {}) -> bool {
     if !s.rows.edit(r, f) { return false }
     s.mark(r)
     true

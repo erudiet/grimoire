@@ -1,0 +1,162 @@
+// Work shared out over threads, checked against the same work done by one.
+namespace grimoire.tests
+
+@derive(grimoire.Store, Default)
+pub struct Four {
+    pub ents: grimoire.Entities
+    pub a: grimoire.Paged<u64>
+    pub b: grimoire.Paged<u64>
+    pub c: grimoire.Paged<u64>
+    pub d: grimoire.Paged<u64>
+    pub off: grimoire.Tag
+}
+/// Each store gets a pattern of its own on every page: everybody, nobody yet, never anybody, long runs or a few.
+pub fn some_four(mut t: std.Tape) -> Four {
+    let w: Four = Default.default()
+    let pages = 1 + t.pick(12)
+    let rows: Vec<grimoire.Row> = []
+    for _ in 0..pages * 1024 - t.pick(1000) { rows.push(w.ents.spawn()) }
+    for s in 0..4u64 {
+        for p in 0..pages {
+            let how = t.pick(5)
+            let k = 2 + t.pick(90)
+            if how == 0 { continue }
+            for i in p * 1024..std.num.min((p + 1) * 1024, rows.len()) {
+                let r = rows[i]
+                if how == 1 || (how == 2 && i % k != 0) || (how == 3 && i % k == 0) {
+                    if s == 0 { w.a.put(r, i) } else if s == 1 { w.b.put(r, i * 3) } else if s == 2 { w.c.put(r, i ^ 5) } else { w.d.put(r, i + 7) }
+                } else if how == 4 {
+                    // A page that is there, with nobody on it.
+                    if s == 0 { w.a.put(r, 1); let _ = w.a.drop(r) } else if s == 1 { w.b.put(r, 1); let _ = w.b.drop(r) }
+                }
+            }
+        }
+    }
+    for i in 0..rows.len() { if i % 5 == 1 { let _ = w.off.put(rows[i]) } }
+    w
+}
+
+/// One body for every shape, so that both ways can only differ in who runs it.
+@inline priv fn mix(r: grimoire.Row, x: u64, y: u64) -> u64 { (((x ^ y) & 0xffff_ffff) * 0x9e37_79b1 >> 9 ^ r.index()) & 0xffff_ffff }
+
+pub fn plainly(mut a: grimoire.Paged<u64>, mut b: grimoire.Paged<u64>, c: grimoire.Paged<u64>, d: grimoire.Paged<u64>, off: grimoire.Tag, shape: u64, mut saw: Vec<grimoire.Row>) {
+    if shape == 0 { grimoire.each_where(mut a, { i => ~off.bits(i) }) { r, mut a => a = mix(r, a, 1); saw.push(r) } }
+    else if shape == 1 { grimoire.each2_where(mut a, b, { i => ~off.bits(i) }) { r, mut a, b => a = mix(r, a, b); saw.push(r) } }
+    else if shape == 2 { grimoire.each3_where(mut a, b, c, { i => ~off.bits(i) }) { r, mut a, b, c => a = mix(r, a, b + c); saw.push(r) } }
+    else if shape == 3 { grimoire.each4_where(mut a, b, c, d, { i => ~off.bits(i) }) { r, mut a, b, c, d => a = mix(r, a, b + c * d); saw.push(r) } }
+    else if shape == 4 { grimoire.each2_mut2_where(mut a, mut b, { i => ~off.bits(i) }) { r, mut a, mut b => a = mix(r, a, b); b = mix(r, b, a); saw.push(r) } }
+    else if shape == 5 { grimoire.each3_mut2_where(mut a, mut b, c, { i => ~off.bits(i) }) { r, mut a, mut b, c => a = mix(r, a, b); b = mix(r, b, c); saw.push(r) } }
+    else if shape == 6 { grimoire.scan_where(a, { i => ~off.bits(i) }) { r, a => if a % 3 != 0 { saw.push(r) } } }
+    else if shape == 7 { grimoire.scan2_where(a, b, { i => ~off.bits(i) }) { r, a, b => if a % 3 != b % 2 { saw.push(r) } } }
+    else { grimoire.scan3_where(a, b, c, { i => ~off.bits(i) }) { r, a, b, c => if (a + b + c) % 3 != 0 { saw.push(r) } } }
+}
+pub fn shared(mut a: grimoire.Paged<u64>, mut b: grimoire.Paged<u64>, c: grimoire.Paged<u64>, d: grimoire.Paged<u64>, off: grimoire.Tag, shape: u64, chunk: u64) -> Vec<Vec<grimoire.Row>> needs { std.tasks.Tasks } {
+    if shape == 0 {
+        return grimoire.share<u64, Vec<grimoire.Row>>(mut a) { mut ps => std.tasks.par_for_chunks_mut(mut ps, chunk) { _i, mut mine =>
+            grimoire.each_where_in(mut mine, { i => ~off.bits(i) }) { r, mut a, mut out => a = mix(r, a, 1); out.push(r) } } }
+    }
+    if shape < 4 {
+        return grimoire.share<u64, Vec<grimoire.Row>>(mut a) { mut ps => std.tasks.par_for_chunks_mut(mut ps, chunk) { _i, mut mine =>
+            if shape == 1 { grimoire.each2_where_in(mut mine, b, { i => ~off.bits(i) }) { r, mut a, b, mut out => a = mix(r, a, b); out.push(r) } }
+            else if shape == 2 { grimoire.each3_where_in(mut mine, b, c, { i => ~off.bits(i) }) { r, mut a, b, c, mut out => a = mix(r, a, b + c); out.push(r) } }
+            else { grimoire.each4_where_in(mut mine, b, c, d, { i => ~off.bits(i) }) { r, mut a, b, c, d, mut out => a = mix(r, a, b + c * d); out.push(r) } } } }
+    }
+    if shape < 6 {
+        return grimoire.share2<u64, u64, Vec<grimoire.Row>>(mut a, mut b) { mut ps => std.tasks.par_for_chunks_mut(mut ps, chunk) { _i, mut mine =>
+            if shape == 4 { grimoire.each2_mut2_where_in(mut mine, { i => ~off.bits(i) }) { r, mut a, mut b, mut out => a = mix(r, a, b); b = mix(r, b, a); out.push(r) } }
+            else { grimoire.each3_mut2_where_in(mut mine, c, { i => ~off.bits(i) }) { r, mut a, mut b, c, mut out => a = mix(r, a, b); b = mix(r, b, c); out.push(r) } } } }
+    }
+    grimoire.survey<u64, Vec<grimoire.Row>>(a) { mut ps => std.tasks.par_for_chunks_mut(mut ps, chunk) { _i, mut mine =>
+        if shape == 6 { grimoire.scan_where_in(mut mine, a, { i => ~off.bits(i) }) { r, a, mut out => if a % 3 != 0 { out.push(r) } } }
+        else if shape == 7 { grimoire.scan2_where_in(mut mine, a, b, { i => ~off.bits(i) }) { r, a, b, mut out => if a % 3 != b % 2 { out.push(r) } } }
+        else { grimoire.scan3_where_in(mut mine, a, b, c, { i => ~off.bits(i) }) { r, a, b, c, mut out => if (a + b + c) % 3 != 0 { out.push(r) } } } } }
+}
+pub fn all_of(w: Four) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    grimoire.scan(w.a) { r, x => out.push((0, r.index(), x)) }
+    grimoire.scan(w.b) { r, x => out.push((1, r.index(), x)) }
+    grimoire.scan(w.c) { r, x => out.push((2, r.index(), x)) }
+    grimoire.scan(w.d) { r, x => out.push((3, r.index(), x)) }
+    out
+}
+
+test "work shared out does what one thread does, and tells it in the same order" (seed: u64, mut t: std.Tape) {
+    provide { std.tasks.PoolTasks } {
+        let one = some_four(mut t)
+        let many = one.clone()
+        for shape in 0..9u64 {
+            let chunk = 1 + t.pick(5)
+            let saw: Vec<grimoire.Row> = []
+            plainly(mut one.a, mut one.b, one.c, one.d, one.off, shape, mut saw)
+            let told: Vec<grimoire.Row> = []
+            for page in shared(mut many.a, mut many.b, many.c, many.d, many.off, shape, chunk) { for r in page { told.push(r) } }
+            assert told == saw
+            assert all_of(many) == all_of(one)
+        }
+        // The stores are whole again, so everything else still works on them.
+        let r = many.ents.spawn()
+        many.a.put(r, 9)
+        assert many.a.at(r) == 9
+        grimoire.despawn(mut many, r)
+        assert all_of(many) == all_of(one)
+    }
+}
+
+test "a page that only one of the two stores has is left alone" {
+    provide { std.tasks.PoolTasks } {
+        let w: Four = Default.default()
+        for i in 0..6000u64 { let r = w.ents.spawn(); if i / 1024 != 2 { w.a.put(r, i) }; if i / 1024 != 4 { w.b.put(r, i) } }
+        let outs = grimoire.share2<u64, u64, u64>(mut w.a, mut w.b) { mut ps => std.tasks.par_for_chunks_mut(mut ps, 1) { _i, mut mine =>
+            grimoire.each2_mut2_in(mut mine) { _r, mut a, mut b, mut n => std.mem.swap(mut a, mut b); b += 1; n += 1 } } }
+        assert outs == [1024, 1024, 1024, 880]
+        let (na, nb): (u64, u64) = (0, 0)
+        grimoire.scan(w.a) { r, x => assert x == r.index(); na += 1 }
+        grimoire.scan(w.b) { r, x => assert x == r.index() + (if r.index() / 1024 == 2 { 0 } else { 1 }); nb += 1 }
+        assert na == 6000 - 1024 && nb == 6000 - 1024
+        let none: grimoire.Paged<u64> = Default.default()
+        assert grimoire.share2<u64, u64, u64>(mut w.a, mut none) { mut ps => assert ps.is_empty() }.is_empty()
+        assert grimoire.Store.count(w.a) == 6000 - 1024
+    }
+}
+
+pub fn double(mut s: grimoire.Paged<u64>) needs { std.tasks.Tasks } {
+    let _ = grimoire.share<u64, ()>(mut s) { mut ps => std.tasks.par_for_chunks_mut(mut ps, 1) { _i, mut mine =>
+        grimoire.each_in(mut mine) { _r, mut x, mut _out => x *= 2 } } }
+}
+pub fn rename(mut g: Inner, num: grimoire.Paged<u64>) {
+    grimoire.each2(mut g.name, num) { _r, mut n, x => n = "$n$x" }
+}
+pub fn unmark(mut flag: grimoire.Tag, num: grimoire.Paged<u64>) {
+    grimoire.scan(num) { r, x => if x % 2 == 0 { let _ = flag.drop(r) } }
+}
+pub fn tick(mut c: grimoire.Res<u64>, num: grimoire.Paged<u64>) { grimoire.scan(num) { _r, x => c.it += x } }
+/// A world in which every system below has something to do.
+pub fn busy() -> (World, grimoire.Paged<u64>) {
+    let w: World = Default.default()
+    let more: grimoire.Paged<u64> = Default.default()
+    for i in 0..3000u64 { let r = w.ents.spawn(); w.num.put(r, i); more.put(r, i); w.inner.name.put(r, "n"); let _ = w.flag.put(r) }
+    (move w, move more)
+}
+pub fn check_busy(w: World, more: grimoire.Paged<u64>, flags: u64, ticks: u64) {
+    let sum: u64 = 0
+    grimoire.scan2(w.num, more) { r, x, y => assert x == r.index() && y == x * 2; sum += 1 }
+    grimoire.scan2(w.inner.name, w.num) { _r, n, x => assert n == "n$x"; sum += 1 }
+    assert sum == 6000 && grimoire.Store.count(w.flag) == flags && w.clock.it == ticks
+}
+test "systems that run at once each change their own store or group, and all get it back" {
+    provide { std.tasks.PoolTasks } {
+        let (w, more) = busy()
+        let num = w.num.clone()
+        grimoire.together2(mut more, mut w.inner) { mut jobs => std.tasks.par_for_chunks_mut(mut jobs, 1) { _i, mut mine =>
+            grimoire.job2(mut mine, { mut s => double(mut s) }, { mut g => rename(mut g, num) }) } }
+        check_busy(w, more, 3000, 0)
+        let (w, more) = busy()
+        grimoire.together3(mut more, mut w.inner, mut w.flag) { mut jobs => std.tasks.par_for_chunks_mut(mut jobs, 1) { _i, mut mine =>
+            grimoire.job3(mut mine, { mut s => double(mut s) }, { mut g => rename(mut g, num) }, { mut f => unmark(mut f, num) }) } }
+        check_busy(w, more, 1500, 0)
+        let (w, more) = busy()
+        grimoire.together4(mut more, mut w.inner, mut w.flag, mut w.clock) { mut jobs => std.tasks.par_for_chunks_mut(mut jobs, 1) { _i, mut mine =>
+            grimoire.job4(mut mine, { mut s => double(mut s) }, { mut g => rename(mut g, num) }, { mut f => unmark(mut f, num) }, { mut c => tick(mut c, num) }) } }
+        check_busy(w, more, 1500, 3000 * 2999 / 2)
+    }
+}

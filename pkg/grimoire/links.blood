@@ -69,7 +69,7 @@ pub fn Links.get_view<T: std.Storable, R>(s: Links<T, R>, from: Row, to: Row) ->
     .Some(all[i])
 }
 /// Changes a link's value in place, and says whether there was such a link.
-@inline pub fn Links.edit<T: std.Storable, R>(mut s: Links<T, R>, from: Row, to: Row, f: (mut T) -> () from {}) -> bool {
+@inline(always) pub fn Links.edit<T: std.Storable, R>(mut s: Links<T, R>, from: Row, to: Row, f: (mut T) -> () from {}) -> bool {
     let .Some(i) = s.seek(from, to) else { return false }
     edit_in(mut s.values, i, f)
     true
@@ -151,23 +151,23 @@ pub fn Links.drop_to<T: Default + std.Storable, R>(mut s: Links<T, R>, to: Row) 
 }
 
 /// Goes over whom an entity is linked to, longest linked first.
-@inline pub fn Links.each_from<T: std.Storable, R>(s: Links<T, R>, from: Row, f: (Row, T) -> () from {}) {
+@inline(always) pub fn Links.each_from<T: std.Storable, R>(s: Links<T, R>, from: Row, f: (Row, T) -> () from {}) {
     let i = ends_of(s.outs, from).first
     let all: [T] = s.values
     while i != NONE { let k = i.to_u64(); let e = s.edges[k]; i = e.out_after; f(e.to, all[k]) }
 }
 /// Goes over who is linked to an entity, longest linked first.
-@inline pub fn Links.each_to<T: std.Storable, R>(s: Links<T, R>, to: Row, f: (Row, T) -> () from {}) {
+@inline(always) pub fn Links.each_to<T: std.Storable, R>(s: Links<T, R>, to: Row, f: (Row, T) -> () from {}) {
     let i = ends_of(s.ins, to).first
     let all: [T] = s.values
     while i != NONE { let k = i.to_u64(); let e = s.edges[k]; i = e.in_after; f(e.from, all[k]) }
 }
 /// Goes over an entity's links to others and changes their values.
-@inline pub fn Links.edit_from<T: std.Storable, R>(mut s: Links<T, R>, from: Row, f: (Row, mut T) -> () from {}) {
+@inline(always) pub fn Links.edit_from<T: std.Storable, R>(mut s: Links<T, R>, from: Row, f: (Row, mut T) -> () from {}) {
     let i = ends_of(s.outs, from).first
     while i != NONE { let k = i.to_u64(); let e = s.edges[k]; i = e.out_after; edit_link(mut s.values, k, e.to, f) }
 }
-@inline priv fn edit_link<T: std.Storable>(mut xs: [T], i: u64, to: Row, f: (Row, mut T) -> () from {}) { f(to, mut xs[i]) }
+@inline(always) priv fn edit_link<T: std.Storable>(mut xs: [T], i: u64, to: Row, f: (Row, mut T) -> () from {}) { f(to, mut xs[i]) }
 
 impl<T, R> Default for Links<T, R> { fn default() -> Self { Links<T, R> {} } }
 impl<T: Default + std.Storable, R: Rule> Store for Links<T, R> {

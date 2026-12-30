@@ -23,7 +23,7 @@ pub struct Packed<T> {
 /// Lends an entity's value if it has one.
 @inline pub fn Packed.get_view<T: std.Storable>(s: Packed<T>, r: Row) -> Option<view T> { if s.has(r) { .Some(s.at(r)) } else { .None } }
 /// Changes an entity's value in place, and says whether it had one.
-@inline pub fn Packed.edit<T: std.Storable>(mut s: Packed<T>, r: Row, f: (mut T) -> () from {}) -> bool {
+@inline(always) pub fn Packed.edit<T: std.Storable>(mut s: Packed<T>, r: Row, f: (mut T) -> () from {}) -> bool {
     if !s.has(r) { return false }
     let i = s.spot(r)
     edit_in(mut s.values, i, f)

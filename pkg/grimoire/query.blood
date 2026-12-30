@@ -32,7 +32,7 @@ pub struct Cursor {
 /// any filter there is, with `&` for and, `|` for or and `& ~` for without:
 ///
 ///     (at.step(grimoire.Rows.words(w.hp)) { i => w.hp.bits(i) & ~w.asleep.bits(i) }) is .Some(r)
-@inline pub fn Cursor.step(mut c: Cursor, words: u64, want: u64 -> u64) -> Option<Row> {
+@inline(always) pub fn Cursor.step(mut c: Cursor, words: u64, want: u64 -> u64) -> Option<Row> {
     while c.word < words {
         let m = want(c.word) & c.ahead
         if m != 0 {

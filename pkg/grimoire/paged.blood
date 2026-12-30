@@ -16,13 +16,13 @@ pub struct Paged<T> { priv mask: Mask = Mask {}, priv pages: Vec<Vec<T>> = [] }
 /// Lends an entity's value if it has one.
 @inline pub fn Paged.get_view<T: std.Storable>(s: Paged<T>, r: Row) -> Option<view T> { if s.has(r) { .Some(s.at(r)) } else { .None } }
 /// Changes an entity's value in place, and says whether it had one.
-@inline pub fn Paged.edit<T: std.Storable>(mut s: Paged<T>, r: Row, f: (mut T) -> () from {}) -> bool {
+@inline(always) pub fn Paged.edit<T: std.Storable>(mut s: Paged<T>, r: Row, f: (mut T) -> () from {}) -> bool {
     if !s.has(r) { return false }
     edit_in(mut s.pages[r.index() >> 10], r.index() & 1023, f)
     true
 }
 // Apart from `edit` because Blood inlines a body only when it is given a plain element.
-@inline priv fn edit_in<T: std.Storable>(mut xs: [T], i: u64, f: (mut T) -> () from {}) { f(mut xs[i]) }
+@inline(always) priv fn edit_in<T: std.Storable>(mut xs: [T], i: u64, f: (mut T) -> () from {}) { f(mut xs[i]) }
 /// Gives an entity a value, in place of any it had.
 pub fn Paged.put<T: Default + std.Storable>(mut s: Paged<T>, r: Row, move v: T) {
     let p = r.index() >> 10
