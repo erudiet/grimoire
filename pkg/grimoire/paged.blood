@@ -47,20 +47,13 @@ pub fn Paged.drop<T: Default + std.Storable>(mut s: Paged<T>, r: Row) -> bool {
     s.pages[r.index() >> 10][r.index() & 1023] = Default.default<T>()
     true
 }
-priv fn paged_drop_word<T: Default + std.Storable>(mut s: Paged<T>, i: u64, left: u64) {
-    let gone = left
-    while gone != 0 {
-        let _ = s.drop(row_of((i << 6) + gone.trailing_zeros()))
-        gone &= gone - 1
-    }
-}
 impl<T> Default for Paged<T> { fn default() -> Self { Paged<T> {} } }
 impl<T: Default + std.Storable> Store for Paged<T> {
     // Most entities are in few of a world's stores, so the test comes first and is inlined.
-    @inline fn clear_row(mut s: Self, r: Row) -> () { if s.has(r) { let _ = s.drop(r) } }
-    @inline fn clear_word(mut s: Self, i: u64, dead: u64) -> () {
-        let gone = Rows.bits(s.mask, i) & dead
-        if gone != 0 { paged_drop_word(mut s, i, gone) }
+    @inline fn clear_row(mut s: Self, r: Row, mut _also: Vec<Row>) -> () { if s.has(r) { let _ = s.drop(r) } }
+    @inline fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () {
+        let gone = Rows.bits(s, i) & dead
+        if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { s.mask.count() }
 }

@@ -1,0 +1,134 @@
+// Where entities are, and who is near.
+namespace grimoire_grid
+
+/// A place. The game says how large one unit is: a tile, a metre or eight pixels. Searches are quickest when
+/// they reach about 16 units.
+///
+/// Whoever is in another layer is somewhere else altogether: another floor, another map, or a copy of a place
+/// that only some may enter. `x` and `y` go from `LOW` to `HIGH`.
+@derive(Copy, Eq, Default)
+pub struct Spot { pub layer: u32 = 0, pub x: i32 = 0, pub y: i32 = 0 }
+pub const LOW: i32 = -524_288
+pub const HIGH: i32 = 524_287
+
+/// 16 by 16 units of one layer, and who is there. The places are kept beside the rows, so that a search reads
+/// one short list from front to back.
+priv struct Cell { layer: u32 = 0, key: u64 = 0, who: Vec<There> = [] }
+@derive(Copy) priv struct There { row: grimoire.Row, x: i32, y: i32 }
+/// Which cell somebody is in, and where in its list.
+@derive(Copy, Default) priv struct Seat { cell: u32 = 0, at: u32 = 0 }
+
+/// The place of each entity that has one, and a quick answer to who is near. Any number may share a place.
+@derive(Default)
+pub struct Grid {
+    priv seats: grimoire.Paged<Seat>
+    priv cells: Vec<Cell> = []
+    /// Cells with nobody in them, to use again for any place.
+    priv empty: Vec<u32> = []
+    priv by_key: Map<u64, u32> = Map.new()
+}
+
+@inline priv fn along(v: i32) -> u64 { ((v - LOW) >> 4).to_u64() }
+@inline priv fn key_of(layer: u32, cx: u64, cy: u64) -> u64 { layer.to_u64() << 32 | cy << 16 | cx }
+
+@inline pub fn Grid.has(g: Grid, r: grimoire.Row) -> bool { g.seats.has(r) }
+/// Where an entity is, if it is anywhere.
+pub fn Grid.get(g: Grid, r: grimoire.Row) -> Option<Spot> {
+    if !g.seats.has(r) { return .None }
+    let s = g.seats.get(r)
+    let t = g.cells[s.cell.to_u64()].who[s.at.to_u64()]
+    .Some(Spot { layer: g.cells[s.cell.to_u64()].layer, x: t.x, y: t.y })
+}
+/// Puts an entity somewhere, or moves it there.
+pub fn Grid.put(mut g: Grid, r: grimoire.Row, to: Spot) requires to.x >= LOW && to.x <= HIGH && to.y >= LOW && to.y <= HIGH {
+    let key = key_of(to.layer, along(to.x), along(to.y))
+    let t = There { row: r, x: to.x, y: to.y }
+    if g.seats.has(r) {
+        let s = g.seats.get(r)
+        if g.cells[s.cell.to_u64()].key == key { g.cells[s.cell.to_u64()].who[s.at.to_u64()] = t; return }
+        g.leave(s)
+    }
+    let c = if g.by_key.get_view(key) is .Some(c) { c } else { g.open(key, to.layer) }
+    g.seats.put(r, Seat { cell: c, at: g.cells[c.to_u64()].who.len().to_u32() })
+    g.cells[c.to_u64()].who.push(t)
+}
+/// Takes an entity off the grid, and says whether it was on it.
+pub fn Grid.drop(mut g: Grid, r: grimoire.Row) -> bool {
+    let .Some(s) = g.seats.take(r) else { return false }
+    g.leave(s)
+    true
+}
+priv fn Grid.open(mut g: Grid, key: u64, layer: u32) -> u32 {
+    let c = g.cells.len().to_u32()
+    if g.empty.is_empty() { g.cells.push(Cell { layer, key }) } else {
+        c = g.empty[g.empty.len() - 1]
+        g.empty.truncate(g.empty.len() - 1)
+        g.cells[c.to_u64()].layer = layer
+        g.cells[c.to_u64()].key = key
+    }
+    let _ = g.by_key.put(key, c)
+    c
+}
+/// Empties a seat. The last of the list moves into it.
+priv fn Grid.leave(mut g: Grid, s: Seat) {
+    let c = s.cell.to_u64()
+    let n = g.cells[c].who.len() - 1
+    let last = g.cells[c].who[n]
+    g.cells[c].who[s.at.to_u64()] = last
+    g.cells[c].who.truncate(n)
+    if n == 0 { let _ = g.by_key.remove(g.cells[c].key); g.empty.push(s.cell) }
+    else if s.at.to_u64() < n { g.seats.put(last.row, s) }
+}
+
+@inline priv fn inside(v: i32) -> i32 { std.num.max(LOW, std.num.min(HIGH, v)) }
+@inline priv fn narrow(v: i64) -> i32 { std.num.max(std.i32.MIN.to_i64(), std.num.min(std.i32.MAX.to_i64(), v)).to_i32() }
+/// Finds everybody from `(x0, y0)` to `(x1, y1)`, both included, in any of these layers. `out` is emptied first,
+/// and comes back in row order.
+pub fn Grid.within(g: Grid, layers: [u32], x0: i32, y0: i32, x1: i32, y1: i32, mut out: Vec<grimoire.Row>) {
+    out.clear()
+    if x0 > x1 || y0 > y1 { return }
+    let (cx0, cy0, cx1, cy1) = (along(inside(x0)), along(inside(y0)), along(inside(x1)), along(inside(y1)))
+    for k in 0..layers.len() {
+        let layer = layers[k]
+        if named_before(layers, k) { continue }
+        // A search over most of the world asks the cells there are, not all the places there could be.
+        if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > g.cells.len() {
+            for c in g.cells { if c.layer == layer { gather(c.who, x0, y0, x1, y1, mut out) } }
+            continue
+        }
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                if g.by_key.get_view(key_of(layer, cx, cy)) is .Some(c) { gather(g.cells[c.to_u64()].who, x0, y0, x1, y1, mut out) }
+            }
+        }
+    }
+    out.sort()
+}
+priv fn named_before(layers: [u32], k: u64) -> bool {
+    for i in 0..k { if layers[i] == layers[k] { return true } }
+    false
+}
+priv fn gather(who: [There], x0: i32, y0: i32, x1: i32, y1: i32, mut out: Vec<grimoire.Row>) {
+    for t in who { if t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1 { out.push(t.row) } }
+}
+/// Finds everybody at most `reach` away along each axis, so in a square. `at.layer` is not looked in unless it
+/// is among `layers`: name what whoever is looking may see.
+pub fn Grid.around(g: Grid, layers: [u32], at: Spot, reach: u32, mut out: Vec<grimoire.Row>) {
+    let (x, y, d) = (at.x.to_i64(), at.y.to_i64(), reach.to_i64())
+    g.within(layers, narrow(x - d), narrow(y - d), narrow(x + d), narrow(y + d), mut out)
+}
+/// Finds everybody in a layer, for instance to clear it.
+pub fn Grid.all_in(g: Grid, layer: u32, mut out: Vec<grimoire.Row>) { g.within([layer], LOW, LOW, HIGH, HIGH, mut out) }
+
+impl grimoire.Store for Grid {
+    @inline fn clear_row(mut g: Self, r: grimoire.Row, mut _also: Vec<grimoire.Row>) -> () { if g.has(r) { let _ = g.drop(r) } }
+    @inline fn clear_word(mut g: Self, i: u64, dead: u64, mut also: Vec<grimoire.Row>) -> () {
+        let gone = grimoire.Rows.bits(g, i) & dead
+        if gone != 0 { grimoire.clear_each(mut g, i, gone, mut also) }
+    }
+    fn count(g: Self) -> u64 { grimoire.Store.count(g.seats) }
+}
+impl grimoire.Rows for Grid {
+    @inline fn words(g: Self) -> u64 { grimoire.Rows.words(g.seats) }
+    @inline fn bits(g: Self, i: u64) -> u64 { grimoire.Rows.bits(g.seats, i) }
+}

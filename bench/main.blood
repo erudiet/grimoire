@@ -155,5 +155,5 @@ pub fn endings(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     for n in [10_000u64, 100_000, 1_000_000] { for shape in 0..3u64 { compare(n, shape)? } }
-    for n in [10_000u64, 100_000] { endings(n)? }
+    for n in [10_000u64, 100_000] { endings(n)?; later(n)? }
 }

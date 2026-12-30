@@ -4,29 +4,50 @@ namespace grimoire
 /// Something that holds rows. Derive it on a struct of stores to make a world, or a group that sits inside one.
 @deriver(grimoire.derive_store, uses: [grimoire.each_clear, grimoire.each_clear_word, grimoire.each_count])
 pub trait Store {
-    /// Takes out one row, and frees whatever it owned.
-    fn clear_row(mut s: Self, r: Row) -> ()
+    /// Takes out one row, and frees whatever it owned. Called for every entity that ends, whether it is in
+    /// this store or not. Add to `also` whoever can't go on without it, and they end too.
+    fn clear_row(mut s: Self, r: Row, mut also: Vec<Row>) -> ()
     /// Takes out every row whose bit is set in `dead`, among rows `i * 64` to `i * 64 + 63`.
-    fn clear_word(mut s: Self, i: u64, dead: u64) -> ()
+    fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () { clear_each(mut s, i, dead, mut also) }
     /// Rows held. For a group, the rows of all its stores together.
     fn count(s: Self) -> u64
 }
-@inline pub fn each_clear<S: Store>(mut s: S, r: Row) { Store.clear_row(mut s, r) }
-@inline pub fn each_clear_word<S: Store>(mut s: S, i: u64, dead: u64) { Store.clear_word(mut s, i, dead) }
+/// Clears 64 rows one by one. For a store whose `clear_word` first looks which of them it holds.
+pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Vec<Row>) {
+    let left = dead
+    while left != 0 {
+        Store.clear_row(mut s, row_of((i << 6) + left.trailing_zeros()), mut also)
+        left &= left - 1
+    }
+}
+@inline pub fn each_clear<S: Store>(mut s: S, r: Row, mut also: Vec<Row>) { Store.clear_row(mut s, r, mut also) }
+@inline pub fn each_clear_word<S: Store>(mut s: S, i: u64, dead: u64, mut also: Vec<Row>) { Store.clear_word(mut s, i, dead, mut also) }
 @inline pub fn each_count<S: Store>(s: S) -> u64 { Store.count(s) }
 
-/// Ends an entity: it leaves every store in `w`, and its slot is free again.
-@inline pub fn despawn<W: Store>(mut w: W, r: Row) { Store.clear_row(mut w, r) }
+/// Ends an entity: it leaves every store in `w`, and its slot is free again. Whoever is bound to it ends too.
+@inline pub fn despawn<W: Store>(mut w: W, r: Row) {
+    let also: Vec<Row> = []
+    Store.clear_row(mut w, r, mut also)
+    if !also.is_empty() { end_also(mut w, mut also) }
+}
+/// Ends everybody in the list, and whoever that adds to it. Nobody can be spawned meanwhile, so a row that is
+/// in it twice is still the same entity, or nobody.
+@cold priv fn end_also<W: Store>(mut w: W, mut also: Vec<Row>) {
+    let i: u64 = 0
+    while i < also.len() { let r = also[i]; Store.clear_row(mut w, r, mut also); i += 1 }
+}
 
-/// Ends everybody in `dead`. Costs far less for each one than ending them singly, because a store is
-/// asked about 64 entities at once. `dead` keeps its rows: clear it to use it again.
+/// Ends everybody in `dead`, and whoever is bound to them. Costs far less for each one than ending them singly,
+/// because a store is asked about 64 entities at once. `dead` keeps its rows: clear it to use it again.
 pub fn despawn_all<W: Store>(mut w: W, dead: Mask) {
+    let also: Vec<Row> = []
     for i in 0..dead.words.len() {
         let d = dead.words[i]
-        // One on its own is quicker by row.
         if d == 0 { continue }
-        if d & (d - 1) == 0 { Store.clear_row(mut w, row_of((i << 6) + d.trailing_zeros())) } else { Store.clear_word(mut w, i, d) }
+        // One on its own is quicker by row.
+        if d & (d - 1) == 0 { Store.clear_row(mut w, row_of((i << 6) + d.trailing_zeros()), mut also) } else { Store.clear_word(mut w, i, d, mut also) }
     }
+    if !also.is_empty() { end_also(mut w, mut also) }
 }
 
 @budget(max_steps: 4000000)
@@ -39,13 +60,14 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
         let w = std.meta.param(mut b, 0u32)
         let one = std.meta.param(mut b, 1u32)
         let two = std.meta.param(mut b, 2u32)
+        let three = std.meta.param(mut b, 3u32)
         let rows: Vec<std.meta.Expr> = []
         let words: Vec<std.meta.Expr> = []
         let sum = std.meta.u64_lit(mut b, 0)
         for f in s.fields() {
             let part = std.meta.field_expr(mut b, w, f.name)
-            rows.push(quote { $clear(mut $part, $one) })
-            words.push(quote { $clear_word(mut $part, $one, $two) })
+            rows.push(quote { $clear(mut $part, $one, mut $two) })
+            words.push(quote { $clear_word(mut $part, $one, $two, mut $three) })
             sum = quote { $sum + $count($part) }
         }
         let by_row = std.meta.block_stmts(mut b, rows)

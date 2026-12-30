@@ -53,20 +53,13 @@ pub fn Packed.take<T: std.Storable>(mut s: Packed<T>, r: Row) -> Option<T> {
 }
 /// Takes an entity's value away, and says whether it had one.
 pub fn Packed.drop<T: std.Storable>(mut s: Packed<T>, r: Row) -> bool { s.take(r).is_some() }
-priv fn packed_drop_word<T: std.Storable>(mut s: Packed<T>, i: u64, left: u64) {
-    let gone = left
-    while gone != 0 {
-        let _ = s.drop(row_of((i << 6) + gone.trailing_zeros()))
-        gone &= gone - 1
-    }
-}
 impl<T> Default for Packed<T> { fn default() -> Self { Packed<T> {} } }
 impl<T: std.Storable> Store for Packed<T> {
     // Most entities are in few of a world's stores, so the test comes first and is inlined.
-    @inline fn clear_row(mut s: Self, r: Row) -> () { if s.has(r) { let _ = s.drop(r) } }
-    @inline fn clear_word(mut s: Self, i: u64, dead: u64) -> () {
-        let gone = Rows.bits(s.mask, i) & dead
-        if gone != 0 { packed_drop_word(mut s, i, gone) }
+    @inline fn clear_row(mut s: Self, r: Row, mut _also: Vec<Row>) -> () { if s.has(r) { let _ = s.drop(r) } }
+    @inline fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () {
+        let gone = Rows.bits(s, i) & dead
+        if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { s.values.len() }
 }

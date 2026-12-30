@@ -1,0 +1,15 @@
+// Chance that comes out the same on every run.
+namespace grimoire
+
+/// Random numbers for one entity, one step and one purpose. With a single generator for a whole game, one more
+/// roll anywhere changes every roll after it. Here nothing changes but the rolls you touched, and it doesn't
+/// matter who rolls first. `why` is a number of your own for each purpose, so that two rules don't roll alike.
+///
+///     let luck = grimoire.chance(seed, w.ents.id(r), step, HIT)
+///     if luck.below(100) < 15 { .. }
+@inline pub fn chance(seed: u64, who: Entity, step: u64, why: u64) -> std.rand.Rng {
+    let a = std.rand.splitmix_mix(seed ^ std.rand.SPLITMIX_GAMMA)
+    let b = std.rand.splitmix_mix(a.wrapping_add(who.bits()))
+    let c = std.rand.splitmix_mix((b ^ std.rand.SPLITMIX_GAMMA).wrapping_add(step))
+    std.rand.seeded(std.rand.splitmix_mix((c ^ std.rand.SPLITMIX_GAMMA).wrapping_add(why)))
+}

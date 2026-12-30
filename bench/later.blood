@@ -1,0 +1,104 @@
+// Times what is built around the stores: changes, timers, links, keys, chance and the grid.
+namespace bench
+
+@derive(grimoire.Store, Default)
+pub struct Later {
+    pub ents: grimoire.Entities
+    pub pos: grimoire.Tracked<Vec3>
+    pub wakes: grimoire.Timer
+    pub likes: grimoire.Links<u32, grimoire.Loose>
+    pub names: grimoire.Index<u64>
+    pub spots: grimoire_grid.Grid
+}
+@inline(never) pub fn move_some(mut w: Later, rows: Vec<grimoire.Row>) {
+    for r in rows { let _ = w.pos.edit(r) { mut p => p.x += 1.0 } }
+}
+@inline(never) pub fn changed_since(w: Later, seen: u64) -> u64 {
+    let n: u64 = 0
+    let at = grimoire.Cursor.new()
+    while (at.step(w.pos.words()) { i => w.pos.changed(i, seen) }) is .Some(_) { n += 1 }
+    n
+}
+@inline(never) pub fn fire(mut w: Later, now: u64) -> u64 {
+    let n: u64 = 0
+    let at = grimoire.Cursor.new()
+    while at.next_due(mut w.wakes, now) is .Some(r) { w.wakes.put(r, now + 100); n += 1 }
+    n
+}
+@inline(never) pub fn relink(mut w: Later, rows: Vec<grimoire.Row>) {
+    for i in 0..rows.len() - 8 { for k in 1..5u64 { w.likes.put(rows[i], rows[i + k], 1) } }
+}
+@inline(never) pub fn unlink(mut w: Later, rows: Vec<grimoire.Row>) { for r in rows { w.likes.drop_from(r) } }
+@inline(never) pub fn sum_links(w: Later, rows: Vec<grimoire.Row>) -> u64 {
+    let n: u64 = 0
+    for r in rows { w.likes.each_from(r) { _to, v => n += v.to_u64() } }
+    n
+}
+@inline(never) pub fn name_them(w: Later, n: u64) -> u64 {
+    let hit: u64 = 0
+    for i in 0..n { if w.names.find(i * 7919) is .Some(r) { hit += r.index() & 1 } }
+    hit
+}
+@inline(never) pub fn roll_all(w: Later, rows: Vec<grimoire.Row>, step: u64) -> u64 {
+    let n: u64 = 0
+    for r in rows { let c = grimoire.chance(1, w.ents.id(r), step, 3); n += c.next() & 1 }
+    n
+}
+/// Everybody takes one step on the grid.
+@inline(never) pub fn walk(mut w: Later, rows: Vec<grimoire.Row>, d: i32) {
+    for r in rows { if w.spots.get(r) is .Some(s) { w.spots.put(r, .{ layer: s.layer, x: s.x + d, y: s.y }) } }
+}
+@inline(never) pub fn look_around(w: Later, rows: Vec<grimoire.Row>, mut out: Vec<grimoire.Row>) -> u64 {
+    let n: u64 = 0
+    for r in rows { if w.spots.get(r) is .Some(s) { w.spots.around([s.layer, 9], s, 12, mut out); n += out.len() } }
+    n
+}
+
+pub fn later(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w: Later = Default.default()
+    let rows: Vec<grimoire.Row> = []
+    let some: Vec<grimoire.Row> = []
+    let rng: u64 = 0x9e37_79b9_7f4a_7c15
+    // About one entity on every 25 tiles.
+    let side = (n.to_f64() * 25.0).sqrt().to_u64()
+    for i in 0..n {
+        let r = w.ents.spawn()
+        rows.push(r)
+        w.pos.put(r, Vec3 {})
+        w.wakes.put(r, 100 + next(mut rng) % 100)
+        let _ = w.names.put(r, i * 7919)
+        w.spots.put(r, .{ x: (next(mut rng) % side).to_i32(), y: (next(mut rng) % side).to_i32() })
+        if i % 10 == 3 { some.push(r) }
+    }
+    let m = std.u64.MAX
+    let (edit, few, none, fires, idle, put, sum, cut, find, roll, step, look) = (m, m, m, m, m, m, m, m, m, m, m, m)
+    let out: Vec<grimoire.Row> = []
+    let (fired, near, sink): (u64, u64, u64) = (0, 0, 0)
+    let now: u64 = 99
+    for k in 0..std.num.max(8, 1_000_000 / n) {
+        let seen = w.pos.now()
+        let c = std.perf.now_ns()
+        move_some(mut w, some); c = best(mut edit, c)
+        sink += changed_since(w, seen); c = best(mut few, c)
+        sink += changed_since(w, w.pos.now()); c = best(mut none, c)
+        now += 1
+        // A step in which one in a hundred is due, and one in which nobody is.
+        let due = fire(mut w, now); let t = std.perf.now_ns() - c
+        if due > 0 { fires = std.num.min(fires, t); fired = std.num.max(fired, due) }
+        c = std.perf.now_ns()
+        sink += fire(mut w, 0); c = best(mut idle, c)
+        relink(mut w, rows); c = best(mut put, c)
+        sink += sum_links(w, rows); c = best(mut sum, c)
+        unlink(mut w, rows); c = best(mut cut, c)
+        sink += name_them(w, n); c = best(mut find, c)
+        sink += roll_all(w, rows, k); c = best(mut roll, c)
+        walk(mut w, rows, if k % 2 == 0 { 1 } else { -1 }); c = best(mut step, c)
+        near = look_around(w, some, mut out); let _ = best(mut look, c)
+    }
+    let links = (n - 8) * 4
+    std.sys.Stdio.write_out("$n tracked: edit=${edit * 1000 / some.len()} find 1 in 10 changed=${few * 1000 / some.len()} find none=${none}ns in all\n")?
+    std.sys.Stdio.write_out("$n timers: a step in which about $fired fire=${fires}ns in all, nobody=${idle}ns in all\n")?
+    std.sys.Stdio.write_out("$n links: put=${put * 1000 / links} visit=${sum * 1000 / links} cut=${cut * 1000 / links}\n")?
+    std.sys.Stdio.write_out("$n key=${find * 1000 / n} chance=${roll * 1000 / n} (${sink & 1})\n")?
+    std.sys.Stdio.write_out("$n grid: move=${step * 1000 / n} search 25x25=${look * 1000 / some.len()} finding ${near / some.len()} each\n")?
+}

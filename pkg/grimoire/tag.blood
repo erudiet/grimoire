@@ -13,8 +13,8 @@ pub struct Tag { priv mask: Mask = Mask {} }
 /// Unmarks everybody.
 pub fn Tag.clear(mut s: Tag) { s.mask.clear() }
 impl Store for Tag {
-    @inline fn clear_row(mut s: Self, r: Row) -> () { if s.has(r) { let _ = s.mask.drop(r) } }
-    fn clear_word(mut s: Self, i: u64, dead: u64) -> () { mask_drop_word(mut s.mask, i, dead) }
+    @inline fn clear_row(mut s: Self, r: Row, mut _also: Vec<Row>) -> () { if s.has(r) { let _ = s.mask.drop(r) } }
+    fn clear_word(mut s: Self, i: u64, dead: u64, mut _also: Vec<Row>) -> () { mask_drop_word(mut s.mask, i, dead) }
     fn count(s: Self) -> u64 { s.mask.count() }
 }
 impl Rows for Tag {

@@ -5,7 +5,7 @@ namespace grimoire
 @derive(Default)
 pub struct Res<T> { pub it: T }
 impl<T> Store for Res<T> {
-    fn clear_row(mut s: Self, r: Row) -> () {}
-    fn clear_word(mut s: Self, i: u64, dead: u64) -> () {}
+    fn clear_row(mut s: Self, _r: Row, mut _also: Vec<Row>) -> () {}
+    fn clear_word(mut s: Self, _i: u64, _dead: u64, mut _also: Vec<Row>) -> () {}
     fn count(s: Self) -> u64 { 0 }
 }

@@ -42,6 +42,12 @@ pub fn spawn_wolf(mut w: World, at: Vec2) -> grimoire.Entity {
 | `Packed<T>` | Values that few entities have, or that are large |
 | `Tag` | A yes or no |
 | `Res<T>` | One value for the whole world |
+| `Tracked<T>` | Values whose changes somebody wants to know about |
+| `Links<T, R>` | Who has to do with whom |
+| `Timer` | Something that happens later |
+| `Queue<T>` | Events |
+| `Index<K>` | Finding an entity by a name or number of your own |
+| `Grid` | Who is near. In its own package, `grimoire_grid` |
 
 ## Systems
 
@@ -91,11 +97,93 @@ pub fn hurt(mut w: World, target: grimoire.Entity, by: u32) {
 
 Don't keep a `Row` past the step you got it in. Only the `Entity` knows when somebody else has moved in.
 
+## Links
+
+A link goes from one entity to another and carries a value. When either end is despawned, the link is gone too, so a link never leads to whoever gets the slot next. With `Bound`, the source also ends when its target does. With `Loose`, it lives on.
+
+```blood
+@derive(Copy, Default) pub struct Blow { pub on: grimoire.Entity = grimoire.NOBODY, pub harm: u32 = 0 }
+pub const CRIT: u64 = 1
+
+@derive(grimoire.Store, Default)
+pub struct Arena {
+    pub ents: grimoire.Entities
+    pub health: grimoire.Tracked<u32>
+    pub anger: grimoire.Links<u32, grimoire.Loose>
+    pub worn_by: grimoire.Links<(), grimoire.Bound>
+    pub stun_ends: grimoire.Timer
+    pub stunned: grimoire.Tag
+    pub blows: grimoire.Queue<Blow>
+    pub names: grimoire.Index<str>
+    pub places: grimoire_grid.Grid
+}
+
+/// The one a monster is angriest at.
+pub fn foe(anger: grimoire.Links<u32, grimoire.Loose>, monster: grimoire.Row) -> Option<grimoire.Row> {
+    let worst: u32 = 0
+    let who: Option<grimoire.Row> = .None
+    anger.each_from(monster) { r, much => if much > worst { worst = much; who = .Some(r) } }
+    who
+}
+```
+
+`each_to` goes the other way: everybody who is angry at somebody.
+
+## Time, events and chance
+
+A timer counts whatever your game counts, as long as it only goes up. Setting it again replaces it. Events wait in a queue until you clear it, and each reader gets every event once. `chance` rolls for one entity, step and purpose, so a new roll in one rule never changes the outcome of another.
+
+```blood
+pub fn wake(mut w: Arena, now: u64) {
+    let at = grimoire.Cursor.new()
+    while at.next_due(mut w.stun_ends, now) is .Some(r) { let _ = w.stunned.drop(r) }
+}
+
+pub fn land_blows(mut w: Arena, seed: u64, now: u64) {
+    let read: grimoire.Reader = Default.default()
+    while read.next(w.blows) is .Some(b) {
+        let .Some(r) = w.ents.find(b.on) else { continue }
+        let luck = grimoire.chance(seed, b.on, now, CRIT)
+        let harm = if luck.below(100) < 5 { b.harm * 2 } else { b.harm }
+        let _ = w.health.edit(r) { mut h => h = h.saturating_sub(harm) }
+        let _ = w.stunned.put(r)
+        w.stun_ends.put(r, now + 20)
+    }
+    w.blows.clear()
+}
+```
+
+## Changes
+
+`Tracked` numbers every write. Keep the number you were at, and ask later what changed since. Every player can have a number of their own.
+
+```blood
+/// Whose health changed since `seen`, and the number to ask with next time.
+pub fn news(w: Arena, seen: u64, mut out: Vec<(grimoire.Entity, u32)>) -> u64 {
+    let at = grimoire.Cursor.new()
+    while (at.step(w.health.words()) { i => w.health.changed(i, seen) }) is .Some(r) { out.push((w.ents.id(r), w.health.get(r))) }
+    w.health.now()
+}
+```
+
+`lost` finds the rows whose value is gone. A slot may have a new owner by then, so whoever keeps track of others should remember their `Entity`.
+
+## Who is near
+
+`Grid` puts entities on whole-numbered places in layers. A search names the layers it looks in, so a floor, another map or a private copy of a room stays out of sight until you ask for it.
+
+```blood
+pub fn shout(w: Arena, from: grimoire.Row, mut heard: Vec<grimoire.Row>) {
+    heard.clear()
+    if w.places.get(from) is .Some(here) { w.places.around([here.layer], here, 12, mut heard) }
+}
+```
+
 ## Working on it
 
 ```sh
-blood test                            # tests, for the library and the storm
-blood run --release bench.main        # against tables, at three sizes
+blood test                            # tests, for both packages and the storm
+blood run --release bench.main        # against tables, and the cost of everything else
 blood run --release storm.main        # the bullet storm
 ```
 

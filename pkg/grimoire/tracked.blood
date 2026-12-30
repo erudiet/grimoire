@@ -1,0 +1,100 @@
+// A store that knows what changed, for sending changes to players and for reacting to them.
+namespace grimoire
+
+/// Like `Paged`, but every write takes the next number of the store and leaves it on the row. Whoever wants to
+/// know what changed keeps the number the store was at when it last looked:
+///
+///     let at = grimoire.Cursor.new()
+///     while (at.step(w.pos.words()) { i => w.pos.changed(i, seen) }) is .Some(r) { .. }
+///     seen = w.pos.now()
+///
+/// Any number can look this way, each at its own pace, and nobody has to be told when they are done.
+pub struct Tracked<T> {
+    priv rows: Paged<T> = Paged<T> {}
+    /// The number of each row's last write. Taking a value away is a write.
+    priv marks: Vec<Vec<u64>> = []
+    /// The newest mark among each 64 rows, so that quiet ones are passed over together.
+    priv newest: Vec<u64> = []
+    priv now: u64 = 0
+}
+/// The number of the last write. Everything up to now has been seen by whoever keeps it.
+@inline pub fn Tracked.now<T>(s: Tracked<T>) -> u64 { s.now }
+/// The values without their marks, to read in a query.
+@inline pub fn Tracked.rows<T>(s: Tracked<T>) -> view Paged<T> { s.rows }
+@inline pub fn Tracked.has<T>(s: Tracked<T>, r: Row) -> bool { s.rows.has(r) }
+/// Lends an entity's value. Traps when it has none.
+@inline pub fn Tracked.at<T: std.Storable>(s: Tracked<T>, r: Row) -> view T { s.rows.at(r) }
+/// An entity's value, copied. Traps when it has none.
+@inline pub fn Tracked.get<T: Copy + std.Storable>(s: Tracked<T>, r: Row) -> T { s.rows.get(r) }
+/// Lends an entity's value if it has one.
+@inline pub fn Tracked.get_view<T: std.Storable>(s: Tracked<T>, r: Row) -> Option<view T> { s.rows.get_view(r) }
+
+@inline priv fn Tracked.mark<T>(mut s: Tracked<T>, r: Row) {
+    s.now += 1
+    let i = r.index()
+    s.marks[i >> 10][i & 1023] = s.now
+    s.newest[i >> 6] = s.now
+}
+/// Gives an entity a value, in place of any it had.
+pub fn Tracked.put<T: Default + std.Storable>(mut s: Tracked<T>, r: Row, move v: T) {
+    let p = r.index() >> 10
+    while s.marks.len() <= p { s.marks.push([]); for _ in 0..PAGE_WORDS { s.newest.push(0) } }
+    if s.marks[p].is_empty() { s.marks[p] = Vec.filled(PAGE, 0) }
+    s.rows.put(r, move v)
+    s.mark(r)
+}
+/// Changes an entity's value in place, and says whether it had one.
+@inline pub fn Tracked.edit<T: std.Storable>(mut s: Tracked<T>, r: Row, f: (mut T) -> () from {}) -> bool {
+    if !s.rows.edit(r, f) { return false }
+    s.mark(r)
+    true
+}
+/// Changes an entity's value in place, and counts it as changed only when the body answers yes.
+@inline pub fn Tracked.edit_if<T: std.Storable>(mut s: Tracked<T>, r: Row, f: (mut T) -> bool from {}) -> bool {
+    let did = false
+    let _ = s.rows.edit(r) { mut v => did = f(mut v) }
+    if did { s.mark(r) }
+    did
+}
+/// Takes an entity's value away and hands it over.
+pub fn Tracked.take<T: Default + std.Storable>(mut s: Tracked<T>, r: Row) -> Option<T> {
+    if !s.has(r) { return .None }
+    s.mark(r)
+    s.rows.take(r)
+}
+/// Takes an entity's value away, and says whether it had one.
+pub fn Tracked.drop<T: Default + std.Storable>(mut s: Tracked<T>, r: Row) -> bool {
+    if !s.has(r) { return false }
+    s.mark(r)
+    s.rows.drop(r)
+}
+
+priv fn marked_since(marks: [u64], since: u64) -> u64 {
+    let m: u64 = 0
+    for k in 0..marks.len() { if marks[k] > since { m |= 1 << k } }
+    m
+}
+@inline priv fn Tracked.touched<T>(s: Tracked<T>, i: u64, since: u64) -> u64 {
+    if i >= s.newest.len() || s.newest[i] <= since { return 0 }
+    let k = (i & 15) << 6
+    marked_since(s.marks[i >> 4][k..k + 64], since)
+}
+/// Which of 64 rows were given a value or had it changed since `since`, and still have one.
+/// A row whose entity ended and was followed by another counts as changed.
+@inline pub fn Tracked.changed<T>(s: Tracked<T>, i: u64, since: u64) -> u64 { s.touched(i, since) & Rows.bits(s.rows, i) }
+/// Which of 64 rows lost their value since `since`, and have none now.
+@inline pub fn Tracked.lost<T>(s: Tracked<T>, i: u64, since: u64) -> u64 { s.touched(i, since) & ~Rows.bits(s.rows, i) }
+
+impl<T> Default for Tracked<T> { fn default() -> Self { Tracked<T> {} } }
+impl<T: Default + std.Storable> Store for Tracked<T> {
+    @inline fn clear_row(mut s: Self, r: Row, mut _also: Vec<Row>) -> () { if s.has(r) { let _ = s.drop(r) } }
+    @inline fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () {
+        let gone = Rows.bits(s, i) & dead
+        if gone != 0 { clear_each(mut s, i, gone, mut also) }
+    }
+    fn count(s: Self) -> u64 { Store.count(s.rows) }
+}
+impl<T> Rows for Tracked<T> {
+    @inline fn words(s: Self) -> u64 { Rows.words(s.rows) }
+    @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.rows, i) }
+}

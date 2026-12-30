@@ -1,0 +1,33 @@
+// What happened, for whoever wants to know.
+namespace grimoire
+
+/// Events of one kind, in the order they were sent. They stay until the game clears them, usually once a step.
+/// Name entities in them by `Entity`, since a `Row` may have changed hands by the time they are read.
+pub struct Queue<T> {
+    priv items: Vec<T> = []
+    /// How many were cleared before the first one here.
+    priv before: u64 = 0
+}
+pub fn Queue.send<T>(mut s: Queue<T>, move v: T) { s.items.push(move v) }
+pub fn Queue.len<T>(s: Queue<T>) -> u64 { s.items.len() }
+/// Lets go of every event, and keeps the memory. A reader that hadn't reached them misses them.
+pub fn Queue.clear<T>(mut s: Queue<T>) { s.before += s.items.len(); s.items.clear() }
+/// Everything in the queue, to go over or to sort.
+@inline pub fn Queue.all<T>(mut s: Queue<T>) -> [T] { s.items.slice_mut(0, s.items.len()) }
+
+/// How far somebody has read. Each reader gets every event once, also those sent while it reads.
+@derive(Copy, Default)
+pub struct Reader { priv at: u64 = 0 }
+@inline pub fn Reader.next<T: std.Storable>(mut c: Reader, s: Queue<T>) -> Option<view T> {
+    if c.at < s.before { c.at = s.before }
+    let i = c.at - s.before
+    if i >= s.items.len() { return .None }
+    c.at += 1
+    .Some(s.items[i])
+}
+impl<T> Default for Queue<T> { fn default() -> Self { Queue<T> {} } }
+impl<T> Store for Queue<T> {
+    @inline fn clear_row(mut s: Self, _r: Row, mut _also: Vec<Row>) -> () {}
+    @inline fn clear_word(mut s: Self, _i: u64, _dead: u64, mut _also: Vec<Row>) -> () {}
+    fn count(s: Self) -> u64 { 0 }
+}

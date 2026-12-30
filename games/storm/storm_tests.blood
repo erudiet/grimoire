@@ -27,7 +27,8 @@ test "a ship that loses its hull is gone, and its bullets fly on" {
     let b = s.w.ents.spawn()
     s.w.pos.put(b, p)
     s.w.vel.put(b, storm.Vec2 {})
-    s.w.shot.put(b, storm.Shot { harm: 5, steps_left: 9 })
+    s.w.shot.put(b, storm.Shot { harm: 5 })
+    s.w.fades.put(b, s.w.step.it + 9)
     let shots = grimoire.Store.count(s.w.shot)
     s.step()
     assert s.w.ents.find(id).is_none() && s.landed == 1

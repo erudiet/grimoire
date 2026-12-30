@@ -1,0 +1,310 @@
+// Random operations on links, timers, keys and tracked values, each checked against plain lists. The entities
+// are few and die often, so that slots are used again and again.
+namespace grimoire.tests.ties
+
+@derive(grimoire.Store, Default)
+pub struct World {
+    pub likes: grimoire.Links<u64, grimoire.Loose>
+    pub ents: grimoire.Entities
+    pub rides: grimoire.Links<str, grimoire.Bound>
+    pub seen: grimoire.Tracked<u64>
+    pub wakes: grimoire.Timer
+    pub names: grimoire.Index<str>
+}
+/// One entity as it should be, dead or alive.
+pub struct Life {
+    pub id: grimoire.Entity
+    pub row: grimoire.Row
+    pub live: bool = true
+    pub seen: Option<u64> = .None
+    pub wake: Option<u64> = .None
+    pub name: Option<str> = .None
+}
+/// A link as it should be, between places in the list of lives. Oldest first.
+@derive(Copy, Eq) pub struct Tie { pub from: u64, pub to: u64, pub v: u64, pub bound: bool }
+pub struct Model {
+    pub all: Vec<Life> = []
+    pub ties: Vec<Tie> = []
+    /// For each slot, the operation that last wrote or lost its `seen`.
+    pub wrote: Vec<u64> = []
+    pub op: u64 = 0
+    pub now: u64 = 0
+    pub looked_op: u64 = 0
+    pub looked: u64 = 0
+}
+priv fn text(v: u64) -> str { "a value long enough that it lives on the heap $v" }
+/// Only for the living.
+priv fn row(m: Model, i: u64) -> grimoire.Row { m.all[i].row }
+
+/// Everybody who should go when `i` goes: whoever rides them, whoever rides those, and so on.
+pub fn Model.end(mut m: Model, i: u64) {
+    if !m.all[i].live { return }
+    if m.all[i].seen.is_some() { m.touch(row(m, i)) }
+    m.all[i].live = false
+    let next: Vec<u64> = []
+    for t in m.ties { if t.bound && t.to == i { next.push(t.from) } }
+    m.ties.retain { t => t.from != i && t.to != i }
+    for k in next { m.end(k) }
+}
+priv fn Model.touch(mut m: Model, r: grimoire.Row) {
+    while m.wrote.len() <= r.index() { m.wrote.push(0) }
+    m.wrote[r.index()] = m.op
+}
+
+priv fn check_list(w: World, m: Model, i: u64) {
+    let r = row(m, i)
+    let likes: Vec<(u64, u64)> = []
+    let liked: Vec<(u64, u64)> = []
+    let rides: Vec<(u64, str)> = []
+    let riders: Vec<(u64, str)> = []
+    for t in m.ties {
+        if t.from == i { let o = row(m, t.to).index(); if t.bound { rides.push((o, text(t.v))) } else { likes.push((o, t.v)) } }
+        if t.to == i { let o = row(m, t.from).index(); if t.bound { riders.push((o, text(t.v))) } else { liked.push((o, t.v)) } }
+    }
+    assert w.likes.count_from(r) == likes.len() && w.likes.count_to(r) == liked.len()
+    assert w.rides.count_from(r) == rides.len() && w.rides.count_to(r) == riders.len()
+    assert (w.likes.bits(r.index() >> 6) >> (r.index() & 63)) & 1 == (if likes.is_empty() { 0 } else { 1 }) && w.likes.targets().has(r) == !liked.is_empty()
+    let k: u64 = 0
+    w.likes.each_from(r) { o, v => assert (o.index(), v) == likes[k]; k += 1 }
+    assert k == likes.len()
+    k = 0
+    w.likes.each_to(r) { o, v => assert (o.index(), v) == liked[k]; k += 1 }
+    assert k == liked.len()
+    k = 0
+    w.rides.each_from(r) { o, v => assert o.index() == rides[k].0 && v == rides[k].1; k += 1 }
+    assert k == rides.len()
+    k = 0
+    w.rides.each_to(r) { o, v => assert o.index() == riders[k].0 && v == riders[k].1; k += 1 }
+    assert k == riders.len()
+}
+pub fn check(w: World, m: Model) {
+    let live: u64 = 0
+    let held: u64 = 0
+    for i in 0..m.all.len() {
+        let l = m.all[i]
+        assert w.ents.find(l.id) == (if l.live { .Some(l.row) } else { .None })
+        if !l.live { continue }
+        live += 1
+        let r = row(m, i)
+        check_list(w, m, i)
+        assert w.seen.has(r) == l.seen.is_some() && w.wakes.when(r) == l.wake && w.names.has(r) == l.name.is_some()
+        if l.seen is .Some(v) { assert w.seen.at(r) == v; held += 1 }
+        if l.name is .Some(v) { assert w.names.find(v) == .Some(r); held += 1 }
+        if l.wake.is_some() { held += 1 }
+    }
+    for v in 0..10u64 {
+        let held_by = m.all.any { l => l.live && l.name == .Some(text(v)) }
+        assert w.names.find(text(v)).is_some() == held_by
+    }
+    assert grimoire.Store.count(w.ents) == live
+    assert grimoire.Store.count(w) == live + held + m.ties.len()
+}
+/// What changed and what was lost since the last look, by slot.
+pub fn look(w: World, mut m: Model) {
+    let changed: Vec<u64> = []
+    let lost: Vec<u64> = []
+    let at = grimoire.Cursor.new()
+    while (at.step(w.seen.words()) { i => w.seen.changed(i, m.looked) }) is .Some(r) { changed.push(r.index()) }
+    let to = grimoire.Cursor.new()
+    while (to.step(w.seen.words()) { i => w.seen.lost(i, m.looked) }) is .Some(r) { lost.push(r.index()) }
+    let has: Vec<bool> = Vec.filled(m.wrote.len(), false)
+    for i in 0..m.all.len() { if m.all[i].live && m.all[i].seen.is_some() { has[row(m, i).index()] = true } }
+    let want: Vec<u64> = []
+    let gone: Vec<u64> = []
+    for s in 0..m.wrote.len() { if m.wrote[s] > m.looked_op { if has[s] { want.push(s) } else { gone.push(s) } } }
+    assert changed == want && lost == gone
+    m.looked = w.seen.now()
+    m.looked_op = m.op
+}
+/// Lets time pass. Whoever wakes sets a new timer now and then, for later or for now.
+pub fn wake(mut w: World, mut m: Model, mut t: std.Tape) {
+    m.now += t.pick(20)
+    let want: Vec<u64> = []
+    for i in 0..m.all.len() { if m.all[i].wake is .Some(at) { if m.all[i].live && at <= m.now { want.push(row(m, i).index()) } } }
+    want.sort()
+    let k: u64 = 0
+    let at = grimoire.Cursor.new()
+    while at.next_due(mut w.wakes, m.now) is .Some(r) {
+        assert r.index() == want[k] && !w.wakes.has(r)
+        k += 1
+        let id = w.ents.id(r)
+        let again: Option<u64> = if t.pick(3) == 0 { .Some(m.now + t.pick(3)) } else { .None }
+        if again is .Some(x) { w.wakes.put(r, x) }
+        for l in mut m.all { if l.id == id { l.wake = again } }
+    }
+    assert k == want.len()
+}
+
+pub fn step(mut w: World, mut m: Model, mut t: std.Tape) {
+    m.op += 1
+    let what = t.pick(16)
+    let live: Vec<u64> = []
+    for k in 0..m.all.len() { if m.all[k].live { live.push(k) } }
+    if live.len() < 4 || what == 0 { let r = w.ents.spawn(); m.all.push(Life { id: w.ents.id(r), row: r }); return }
+    if what == 1 { wake(mut w, mut m, mut t); return }
+    let i = live[t.pick(live.len())]
+    let j = live[t.pick(live.len())]
+    // Mostly pairs that are linked already, or few links would ever be changed or taken away.
+    if what > 7 && what < 11 && !m.ties.is_empty() && t.pick(4) != 0 { let x = m.ties[t.pick(m.ties.len())]; i = x.from; j = x.to }
+    let (r, q) = (row(m, i), row(m, j))
+    let v = t.pick(50)
+    let bound = t.pick(4) == 0
+    let old: Option<Tie> = .None
+    for x in m.ties { if x.from == i && x.to == j && x.bound == bound { old = .Some(x) } }
+    if what > 3 && what < 8 {
+        // A link, or a new value for the one there is.
+        if bound { w.rides.put(r, q, text(v)) } else { w.likes.put(r, q, v) }
+        let _ = m.write(i, j, bound, v)
+    } else if what == 8 {
+        if bound { w.rides.set(r, q, text(v)) } else { w.likes.set(r, q, v) }
+        m.ties.retain { x => x.from != i || x.to == j || x.bound != bound }
+        let _ = m.write(i, j, bound, v)
+        if bound { assert w.rides.target(r) == .Some(q) } else { assert w.likes.target(r) == .Some(q) }
+    } else if what == 9 {
+        if bound { assert w.rides.has(r, q) == old.is_some() && w.rides.drop(r, q) == old.is_some() }
+        else {
+            assert w.likes.get_view(r, q).is_some() == old.is_some()
+            let had = w.likes.take(r, q)
+            if old is .Some(x) { assert had == .Some(x.v) } else { assert had.is_none() }
+        }
+        m.ties.retain { x => x.from != i || x.to != j || x.bound != bound }
+    } else if what == 10 {
+        let had = w.likes.edit(r, q) { mut x => x += 1 }
+        w.likes.edit_from(r) { _o, mut x => x += 1 }
+        for x in mut m.ties { if x.from == i && !x.bound { x.v += if x.to == j { 2u64 } else { 1u64 } } }
+        assert had == m.ties.any { x => x.from == i && x.to == j && !x.bound }
+    } else if what == 11 {
+        if v < 25 { w.rides.drop_to(r); m.ties.retain { x => !x.bound || x.to != i } } else { w.likes.drop_from(r); m.ties.retain { x => x.bound || x.from != i } }
+    } else if what == 12 || what < 4 {
+        let was = m.all[i].seen
+        if v < 20 { w.seen.put(r, v); m.all[i].seen = .Some(v); m.touch(r) }
+        else if v < 30 { assert w.seen.drop(r) == was.is_some(); m.all[i].seen = .None; if was.is_some() { m.touch(r) } }
+        else if v < 40 { assert w.seen.edit(r) { mut x => x += 1 } == was.is_some(); if was is .Some(x) { m.all[i].seen = .Some(x + 1); m.touch(r) } }
+        else {
+            let did = w.seen.edit_if(r) { mut x => if x % 2 == 0 { x += 1; true } else { false } }
+            if was is .Some(x) { assert did == (x % 2 == 0); if did { m.all[i].seen = .Some(x + 1); m.touch(r) } } else { assert !did }
+        }
+        if v % 5 == 0 { look(w, mut m) }
+    } else if what == 13 {
+        if v < 40 { w.wakes.put(r, m.now + v); m.all[i].wake = .Some(m.now + v) } else { assert w.wakes.drop(r) == m.all[i].wake.is_some(); m.all[i].wake = .None }
+    } else if what == 14 {
+        let name = text(v % 10)
+        let taken = false
+        for k in 0..m.all.len() { if k != i && m.all[k].live && m.all[k].name == .Some(name.clone()) { taken = true } }
+        if v < 40 { assert w.names.put(r, name.clone()) == !taken; if !taken { m.all[i].name = .Some(name) } } else { assert w.names.drop(r) == m.all[i].name.is_some(); m.all[i].name = .None }
+    } else if v < 40 {
+        m.end(i)
+        grimoire.despawn(mut w, r)
+    } else {
+        let dead: grimoire.Mask = Default.default()
+        let who: Vec<u64> = []
+        for k in 0..m.all.len() { if m.all[k].live && t.pick(8) == 0 { who.push(k); let _ = dead.add(row(m, k)) } }
+        for k in who { m.end(k) }
+        grimoire.despawn_all(mut w, dead)
+    }
+}
+priv fn Model.write(mut m: Model, i: u64, j: u64, bound: bool, v: u64) -> bool {
+    for x in mut m.ties { if x.from == i && x.to == j && x.bound == bound { x.v = v; return true } }
+    m.ties.push(Tie { from: i, to: j, v, bound })
+    false
+}
+
+test "links, timers, keys and changes are what plain lists say they should be" (seed: u64, mut t: std.Tape) {
+    let w: World = Default.default()
+    let m = Model {}
+    // Start past the first 64 rows now and then, or across two pages.
+    for _ in 0..[0u64, 60, 0, 1020][t.pick(4)] { let _ = w.ents.spawn() }
+    let idle = grimoire.Store.count(w.ents)
+    let base: Vec<grimoire.Row> = []
+    let at = grimoire.Cursor.new()
+    while at.next(w.ents) is .Some(r) { base.push(r) }
+    for r in base { m.all.push(Life { id: w.ents.id(r), row: r }) }
+    assert idle == base.len()
+    for i in 0..200u64 {
+        step(mut w, mut m, mut t)
+        if i % 20 == 0 { check(w, m) }
+    }
+    check(w, m)
+    look(w, mut m)
+    let _ = seed
+}
+
+test "a despawn takes every link along, and whoever is bound to them" {
+    let w: World = Default.default()
+    let ship = w.ents.spawn()
+    let turret = w.ents.spawn()
+    let gunner = w.ents.spawn()
+    let fan = w.ents.spawn()
+    w.rides.put(turret, ship, "deck")
+    w.rides.put(gunner, turret, "seat")
+    w.likes.put(fan, ship, 3)
+    w.likes.put(fan, gunner, 5)
+    let ids = [w.ents.id(turret), w.ents.id(gunner)]
+    grimoire.despawn(mut w, ship)
+    for e in ids { assert w.ents.find(e).is_none() }
+    assert w.ents.has(fan) && w.likes.count_from(fan) == 0 && grimoire.Store.count(w) == 1
+    // Whoever gets their slots has nothing to do with anybody.
+    for _ in 0..3 { let r = w.ents.spawn(); assert w.likes.count_to(r) == 0 && w.rides.count_to(r) == 0 && w.rides.target(r).is_none() }
+}
+test "links can be cut in any order, from either side" {
+    for a in 0..4u64 { for b in 0..4u64 { for c in 0..4u64 {
+        if a == b || b == c || a == c { continue }
+        let w: World = Default.default()
+        let hub = w.ents.spawn()
+        let rim: Vec<grimoire.Row> = []
+        for i in 0..4u64 { let r = w.ents.spawn(); rim.push(r); w.likes.put(hub, r, i); w.likes.put(r, hub, i) }
+        let left: Vec<u64> = [0, 1, 2, 3]
+        for k in [a, b, c] {
+            assert w.likes.drop(hub, rim[k]) && w.likes.drop(rim[k], hub)
+            left.retain { x => x != k }
+            let (out, into): (Vec<u64>, Vec<u64>) = ([], [])
+            w.likes.each_from(hub) { r, v => assert r == rim[v]; out.push(v) }
+            w.likes.each_to(hub) { r, v => assert r == rim[v]; into.push(v) }
+            assert out == left && into == left
+        }
+    } } }
+}
+test "a circle of bound entities ends together, once each" {
+    let w: World = Default.default()
+    let (a, b, c) = (w.ents.spawn(), w.ents.spawn(), w.ents.spawn())
+    w.rides.put(a, b, "")
+    w.rides.put(b, c, "")
+    w.rides.put(c, a, "")
+    w.rides.put(a, a, "")
+    grimoire.despawn(mut w, b)
+    assert grimoire.Store.count(w) == 0
+    let (x, y, z) = (w.ents.spawn(), w.ents.spawn(), w.ents.spawn())
+    assert x != y && y != z && x != z
+}
+
+test "each reader gets every event once, unless it was too late" {
+    let q: grimoire.Queue<str> = Default.default()
+    let (a, b): (grimoire.Reader, grimoire.Reader) = (Default.default(), Default.default())
+    q.send("one")
+    q.send("two")
+    assert a.next(q) == .Some("one")
+    q.send("three")
+    let heard = ""
+    while a.next(q) is .Some(s) { heard = "$heard $s" }
+    assert heard == " two three" && a.next(q).is_none() && b.next(q) == .Some("one") && q.len() == 3
+    q.clear()
+    q.send("four")
+    assert b.next(q) == .Some("four") && b.next(q).is_none() && a.next(q) == .Some("four")
+}
+
+test "a roll depends on whose it is, when and what for, and on nothing else" {
+    let ents: grimoire.Entities = Default.default()
+    let seen: Vec<u64> = []
+    for _ in 0..10u64 {
+        let e = ents.id(ents.spawn())
+        for step in 0..10u64 { for why in 0..10u64 { for seed in 0..3u64 {
+            let c = grimoire.chance(seed, e, step, why)
+            let again = grimoire.chance(seed, e, step, why)
+            let x = c.next()
+            assert x == again.next()
+            seen.push(x)
+        } } }
+    }
+    seen.sort_u64()
+    for i in 1..seen.len() { assert seen[i] != seen[i - 1] }
+}

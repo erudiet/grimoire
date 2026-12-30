@@ -1,0 +1,71 @@
+// Something that happens to an entity later.
+namespace grimoire
+
+/// At most one time for each entity, counted in steps, or in anything else that only goes up. Setting it again
+/// replaces it. For several kinds of waiting, use several timers.
+///
+///     let at = grimoire.Cursor.new()
+///     while at.next_due(mut w.wakes, now) is .Some(r) { .. }
+@derive(Default)
+pub struct Timer {
+    priv times: Paged<u64> = Paged<u64> {}
+    /// No timer among each 64 rows is due before this, so that quiet ones are passed over together.
+    priv soonest: Vec<u64> = []
+}
+@inline pub fn Timer.has(s: Timer, r: Row) -> bool { s.times.has(r) }
+/// When an entity's timer is due, if it has one.
+@inline pub fn Timer.when(s: Timer, r: Row) -> Option<u64> { if s.has(r) { .Some(s.times.get(r)) } else { .None } }
+/// Sets an entity's timer, in place of any it had.
+pub fn Timer.put(mut s: Timer, r: Row, time: u64) {
+    s.times.put(r, time)
+    while s.soonest.len() < Rows.words(s.times) { s.soonest.push(std.u64.MAX) }
+    let w = r.index() >> 6
+    if time < s.soonest[w] { s.soonest[w] = time }
+}
+/// Stops an entity's timer, and says whether it had one.
+@inline pub fn Timer.drop(mut s: Timer, r: Row) -> bool { s.times.drop(r) }
+
+/// Notes when the first timer of 64 rows is due.
+priv fn Timer.settle(mut s: Timer, i: u64) {
+    let first = std.u64.MAX
+    let m = Rows.bits(s.times, i)
+    while m != 0 {
+        first = std.num.min(first, s.times.get(row_of((i << 6) + m.trailing_zeros())))
+        m &= m - 1
+    }
+    s.soonest[i] = first
+}
+/// The next entity whose timer is due by `now`, in row order. Its timer is off by then, so the body may set it
+/// again. A timer that is set behind the cursor and is already due goes off in the next pass.
+pub fn Cursor.next_due(mut c: Cursor, mut s: Timer, now: u64) -> Option<Row> {
+    while c.word < s.soonest.len() {
+        if s.soonest[c.word] <= now {
+            let m = Rows.bits(s.times, c.word) & c.ahead
+            while m != 0 {
+                let r = row_of((c.word << 6) + m.trailing_zeros())
+                if s.times.get(r) <= now {
+                    c.ahead &= ~(m ^ (m - 1))
+                    let _ = s.times.drop(r)
+                    return .Some(r)
+                }
+                m &= m - 1
+            }
+            s.settle(c.word)
+        }
+        c.word += 1
+        c.ahead = std.u64.MAX
+    }
+    .None
+}
+impl Store for Timer {
+    @inline fn clear_row(mut s: Self, r: Row, mut _also: Vec<Row>) -> () { if s.has(r) { let _ = s.drop(r) } }
+    @inline fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () {
+        let gone = Rows.bits(s, i) & dead
+        if gone != 0 { clear_each(mut s, i, gone, mut also) }
+    }
+    fn count(s: Self) -> u64 { Store.count(s.times) }
+}
+impl Rows for Timer {
+    @inline fn words(s: Self) -> u64 { Rows.words(s.times) }
+    @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.times, i) }
+}

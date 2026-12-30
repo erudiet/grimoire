@@ -1,0 +1,82 @@
+// Random moves on a grid, checked against a plain list by asking everybody how far away they are.
+namespace grimoire_grid.tests
+
+@derive(grimoire.Store, Default)
+pub struct World { pub ents: grimoire.Entities, pub spots: grimoire_grid.Grid }
+
+pub struct Being { pub row: grimoire.Row, pub live: bool = true, pub at: Option<grimoire_grid.Spot> = .None }
+
+priv fn place(mut t: std.Tape, wide: bool) -> grimoire_grid.Spot {
+    let layer = t.pick(4).to_u32()
+    if wide {
+        // Far apart, with the corners of the world among them.
+        let edge = [grimoire_grid.LOW, grimoire_grid.HIGH, -1, 0, 15, 16, -16, -17]
+        return .{ layer, x: edge[t.pick(8)], y: edge[t.pick(8)] }
+    }
+    .{ layer, x: t.pick(70).to_i32() - 35, y: t.pick(70).to_i32() - 35 }
+}
+priv fn near(all: Vec<Being>, layers: Vec<u32>, x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<grimoire.Row> {
+    let out: Vec<grimoire.Row> = []
+    for b in all {
+        if b.at is .Some(s) {
+            let (x, y) = (s.x.to_i64(), s.y.to_i64())
+            if b.live && layers.contains(s.layer) && x >= x0 && x <= x1 && y >= y0 && y <= y1 { out.push(b.row) }
+        }
+    }
+    out.sort()
+    out
+}
+pub fn check(w: World, all: Vec<Being>, mut t: std.Tape, wide: bool) {
+    let n: u64 = 0
+    for b in all { if b.live { assert w.spots.get(b.row) == b.at; if b.at.is_some() { n += 1 } } }
+    assert grimoire.Store.count(w.spots) == n
+    let got: Vec<grimoire.Row> = []
+    for _ in 0..6 {
+        let at = place(mut t, wide)
+        let reach = [0u32, 1, 7, 16, 40, 4_000_000_000][t.pick(6)]
+        // The same layer twice finds nobody twice.
+        let layers: Vec<u32> = [at.layer, t.pick(4).to_u32(), at.layer]
+        w.spots.around(layers, at, reach, mut got)
+        let (x, y, d) = (at.x.to_i64(), at.y.to_i64(), reach.to_i64())
+        assert got == near(all, layers, x - d, y - d, x + d, y + d)
+        let to = place(mut t, wide)
+        w.spots.within([to.layer], at.x, at.y, to.x, to.y, mut got)
+        assert got == near(all, [to.layer], x, y, to.x.to_i64(), to.y.to_i64())
+        w.spots.all_in(at.layer, mut got)
+        assert got == near(all, [at.layer], -4_000_000, -4_000_000, 4_000_000, 4_000_000)
+    }
+}
+
+test "a search finds exactly those who are there" (seed: u64, mut t: std.Tape) {
+    let w: World = Default.default()
+    let all: Vec<Being> = []
+    let wide = t.pick(3) == 0
+    for i in 0..150u64 {
+        let what = t.pick(10)
+        if all.is_empty() || what < 3 { all.push(Being { row: w.ents.spawn() }); continue }
+        let k = t.pick(all.len())
+        if !all[k].live { continue }
+        let r = all[k].row
+        if what < 8 { let s = place(mut t, wide); w.spots.put(r, s); all[k].at = .Some(s) }
+        else if what == 8 { assert w.spots.drop(r) == all[k].at.is_some(); all[k].at = .None }
+        else if t.pick(3) != 0 { grimoire.despawn(mut w, r); all[k].live = false }
+        else {
+            let dead: grimoire.Mask = Default.default()
+            for b in mut all { if b.live && t.pick(3) == 0 { let _ = dead.add(b.row); b.live = false } }
+            grimoire.despawn_all(mut w, dead)
+        }
+        if i % 15 == 0 { check(w, all, mut t, wide) }
+    }
+    check(w, all, mut t, wide)
+    let _ = seed
+}
+test "a search from outside the world finds nobody at its edge" {
+    let w: World = Default.default()
+    let r = w.ents.spawn()
+    w.spots.put(r, .{ x: grimoire_grid.HIGH, y: grimoire_grid.LOW })
+    let got: Vec<grimoire.Row> = []
+    w.spots.around([0], .{ x: grimoire_grid.HIGH + 2, y: grimoire_grid.LOW }, 1, mut got)
+    assert got.is_empty()
+    w.spots.around([0], .{ x: grimoire_grid.HIGH + 2, y: grimoire_grid.LOW - 2 }, 2, mut got)
+    assert got == [r]
+}

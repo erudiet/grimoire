@@ -48,15 +48,10 @@ priv fn Entities.release(mut s: Entities, r: Row) {
     if s.ages[i] == std.u32.MAX { s.ages[i] = 0 } else { s.ages[i] += 1; s.free.push(r.slot) }
 }
 impl Store for Entities {
-    fn clear_row(mut s: Self, r: Row) -> () { if s.live.drop(r) { s.release(r) } }
-    fn clear_word(mut s: Self, i: u64, dead: u64) -> () {
-        let gone = Rows.bits(s.live, i) & dead
-        while gone != 0 {
-            let r = row_of((i << 6) + gone.trailing_zeros())
-            let _ = s.live.drop(r)
-            s.release(r)
-            gone &= gone - 1
-        }
+    fn clear_row(mut s: Self, r: Row, mut _also: Vec<Row>) -> () { if s.live.drop(r) { s.release(r) } }
+    fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () {
+        let gone = Rows.bits(s, i) & dead
+        if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { s.live.count() }
 }
