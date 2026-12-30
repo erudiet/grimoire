@@ -67,3 +67,19 @@ impl<T> Rows for Packed<T> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.mask, i) }
 }
+impl<T: Default + Fields + std.Storable> Save for Packed<T> {
+    fn save(s: Self, name: str, mut to: Snapshot) -> () {
+        snap_add_rows(mut to, name, s.mask)
+        let c = columns_for<T>()
+        let at = Cursor.new()
+        while at.next(s.mask) is .Some(r) { columns_add<T>(mut c, s.at(r)) }
+        columns_done<T>(move c, name, mut to)
+    }
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
+        let .Some(rows) = snap_rows(mut from, name)? else { return }
+        let c = snap_reading<T>(mut from, name)?
+        let at = Cursor.new()
+        while at.next(rows) is .Some(r) { s.put(r, read_next<T>(mut c, from)?) }
+        read_done(c, from)?
+    }
+}

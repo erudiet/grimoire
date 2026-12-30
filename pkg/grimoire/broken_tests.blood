@@ -1,0 +1,67 @@
+// Saves that contradict themselves, made piece by piece. In `grimoire` itself, because nobody else can write them.
+namespace grimoire
+
+@derive(Store, Save, Default)
+priv struct Small { ents: Entities, ties: Links<(), Loose>, keys: Index<u64>, far: Paged<u32> }
+
+/// Two are alive, and a third is dead.
+priv fn small() -> Snapshot {
+    let w: Small = Default.default()
+    let (_a, _b, c) = (w.ents.spawn(), w.ents.spawn(), w.ents.spawn())
+    despawn(mut w, c)
+    snapshot(w, 1)
+}
+priv fn packed<T: bind.Pack>(v: T) -> buf<u8> { let out = std.buf.new<u8>(); bind.Pack.pack(v, mut out); out }
+priv fn rows_piece(m: u64) -> buf<u8> { let out = std.buf.new<u8>(); bind.put_le(mut out, m, 8); out }
+/// The name of what is wrong once these pieces are in it.
+priv fn trouble(mut s: Snapshot) -> str {
+    try { let _w = s.load<Small>()?; "" } catch { SaveError.Broken { name } => name, _ => "?" }
+}
+priv fn link_piece(links: Vec<(u32, u32, u32)>) -> buf<u8> {
+    let out = std.buf.new<u8>()
+    bind.Pack.pack(links.len(), mut out)
+    for l in links { bind.Pack.pack(l, mut out) }
+    out
+}
+
+test "a save that contradicts itself is refused" {
+    let s = small()
+    assert trouble(mut s) == ""
+
+    // More values than there are entities to have them, and fewer.
+    for n in [1u64, 3] {
+        let t = small()
+        let _ = t.forget("far")
+        snap_add(mut t, "far", "rows", rows_piece(3))
+        let values = std.buf.new<u8>()
+        for i in 0..n { bind.Pack.pack(i.to_u32(), mut values) }
+        snap_add(mut t, "far.it", "u32", move values)
+        assert trouble(mut t) == "far.it"
+    }
+    // A slot that is free twice, one that is free while somebody lives there, and one that is free but not listed.
+    let frees: Vec<Vec<u32>> = [[2, 2], [2, 0], []]
+    for free in frees {
+        let t = small()
+        let _ = t.forget("ents")
+        let bytes = packed<Vec<u32>>([1, 1, 2, 2])
+        bind.Pack.pack(free, mut bytes)
+        snap_add(mut t, "ents", "entities", move bytes)
+        assert trouble(mut t) == "ents"
+    }
+    // The same link twice, a link to somebody dead, and one from nobody there ever was.
+    let wrong: Vec<Vec<(u32, u32, u32)>> = [[(0, 1, 0), (0, 1, 1)], [(0, 2, 0)], [(4_000_000_000, 1, 0)]]
+    for links in wrong {
+        let t = small()
+        let _ = t.forget("ties")
+        snap_add(mut t, "ties", "links", link_piece(links))
+        assert trouble(mut t) == "ties"
+    }
+    // Two with one key.
+    let t = small()
+    let _ = t.forget("keys")
+    snap_add(mut t, "keys", "rows", rows_piece(3))
+    let same = packed(5u64)
+    bind.Pack.pack(5u64, mut same)
+    snap_add(mut t, "keys.it", "u64", move same)
+    assert trouble(mut t) == "keys"
+}

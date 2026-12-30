@@ -78,20 +78,32 @@ pub fn Links.get_view<T: std.Storable, R>(s: Links<T, R>, from: Row, to: Row) ->
 /// Links two entities, or gives the link they have a new value.
 pub fn Links.put<T: std.Storable, R>(mut s: Links<T, R>, from: Row, to: Row, move v: T) {
     if s.seek(from, to) is .Some(i) { s.values[i] = move v; return }
-    let a = ends_of(s.outs, from)
-    let b = ends_of(s.ins, to)
-    let e = Edge { from, to, out_before: a.last, out_after: NONE, in_before: b.last, in_after: NONE }
-    let i = s.edges.len().to_u32()
+    let e = Edge { from, to, out_before: NONE, out_after: NONE, in_before: NONE, in_after: NONE }
+    let i = s.edges.len()
     if s.free.is_empty() { s.edges.push(e); s.values.push(move v) } else {
-        i = s.free[s.free.len() - 1]
+        i = s.free[s.free.len() - 1].to_u64()
         s.free.truncate(s.free.len() - 1)
-        s.edges[i.to_u64()] = e
-        s.values[i.to_u64()] = move v
+        s.edges[i] = e
+        s.values[i] = move v
     }
-    if a.last == NONE { a.first = i } else { s.edges[a.last.to_u64()].out_after = i }
-    if b.last == NONE { b.first = i } else { s.edges[b.last.to_u64()].in_after = i }
-    s.outs.put(from, Ends { first: a.first, last: i, len: a.len + 1 })
-    s.ins.put(to, Ends { first: b.first, last: i, len: b.len + 1 })
+    s.join_out(i)
+    s.join_in(i)
+}
+/// Puts a link at the end of its source's list.
+priv fn Links.join_out<T, R>(mut s: Links<T, R>, i: u64) {
+    let r = s.edges[i].from
+    let a = ends_of(s.outs, r)
+    s.edges[i].out_before = a.last
+    if a.last == NONE { a.first = i.to_u32() } else { s.edges[a.last.to_u64()].out_after = i.to_u32() }
+    s.outs.put(r, Ends { first: a.first, last: i.to_u32(), len: a.len + 1 })
+}
+/// Puts a link at the end of its target's list.
+priv fn Links.join_in<T, R>(mut s: Links<T, R>, i: u64) {
+    let r = s.edges[i].to
+    let b = ends_of(s.ins, r)
+    s.edges[i].in_before = b.last
+    if b.last == NONE { b.first = i.to_u32() } else { s.edges[b.last.to_u64()].in_after = i.to_u32() }
+    s.ins.put(r, Ends { first: b.first, last: i.to_u32(), len: b.len + 1 })
 }
 /// Links an entity to this target and to nobody else. A link they already had stays, with the new value.
 pub fn Links.set<T: Default + std.Storable, R>(mut s: Links<T, R>, from: Row, to: Row, move v: T) {
@@ -176,4 +188,59 @@ impl<T: Default + std.Storable, R: Rule> Store for Links<T, R> {
 impl<T, R> Rows for Links<T, R> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.outs) }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.outs, i) }
+}
+impl<T: Default + Fields + std.Storable, R> Save for Links<T, R> {
+    /// By source, each with its links in order, and with every link its place in the order of its target.
+    fn save(s: Self, name: str, mut to: Snapshot) -> () {
+        let place: Vec<u32> = Vec.filled(s.edges.len(), 0)
+        let at = Cursor.new()
+        while at.next(s.ins) is .Some(r) {
+            let i = s.ins.at(r).first
+            let n: u32 = 0
+            while i != NONE { place[i.to_u64()] = n; n += 1; i = s.edges[i.to_u64()].in_after }
+        }
+        let out = std.buf.new<u8>()
+        let c = columns_for<T>()
+        bind.Pack.pack(s.edges.len() - s.free.len(), mut out)
+        let from = Cursor.new()
+        while from.next(s.outs) is .Some(r) {
+            let i = s.outs.at(r).first
+            while i != NONE {
+                let e = s.edges[i.to_u64()]
+                bind.Pack.pack((r.slot, e.to.slot, place[i.to_u64()]), mut out)
+                columns_add(mut c, s.values[i.to_u64()])
+                i = e.out_after
+            }
+        }
+        snap_add(mut to, name, "links", move out)
+        columns_done<T>(move c, name, mut to)
+    }
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
+        let .Some(p) = snap_piece(mut from, name, "links")? else { return }
+        let ends = unpack_links(from.pieces[p].bytes.view_of()) catch { std.Malformed { .. } => fail SaveError.Broken { name: name.clone() } }
+        let c = snap_reading<T>(mut from, name)?
+        let by_place: Vec<(u64, u64)> = Vec.with_capacity(ends.len())
+        let pairs: Vec<u64> = Vec.with_capacity(ends.len())
+        for (a, b, place) in ends {
+            by_place.push((b.to_u64() << 32 | place.to_u64(), s.edges.len()))
+            pairs.push(a.to_u64() << 32 | b.to_u64())
+            if !from.alive.has(Row { slot: a }) || !from.alive.has(Row { slot: b }) { fail SaveError.Broken { name: name.clone() } }
+            s.edges.push(Edge { from: Row { slot: a }, to: Row { slot: b }, out_before: NONE, out_after: NONE, in_before: NONE, in_after: NONE })
+            s.values.push(read_next<T>(mut c, from)?)
+            s.join_out(s.edges.len() - 1)
+        }
+        read_done(c, from)?
+        by_place.sort()
+        for (_place, i) in by_place { s.join_in(i) }
+        pairs.sort_u64()
+        for i in 1..std.num.max(pairs.len(), 1) { if pairs[i] == pairs[i - 1] { fail SaveError.Broken { name: name.clone() } } }
+    }
+}
+priv fn unpack_links(bytes: [u8]) -> Vec<(u32, u32, u32)> fails { std.Malformed } {
+    let r = reader_of(bytes)
+    let n = bind.Pack.unpack<u64>(bytes, mut r)?
+    let all: Vec<(u32, u32, u32)> = []
+    for _ in 0..n { all.push(bind.Pack.unpack<(u32, u32, u32)>(bytes, mut r)?) }
+    bind.finished(bytes, r)?
+    all
 }

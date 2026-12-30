@@ -21,3 +21,7 @@ impl Rows for Tag {
     @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.mask, i) }
 }
+impl Save for Tag {
+    fn save(s: Self, name: str, mut to: Snapshot) -> () { snap_add_rows(mut to, name, s.mask) }
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } { if snap_rows(mut from, name)? is .Some(m) { s.mask = move m } }
+}

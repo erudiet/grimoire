@@ -69,3 +69,10 @@ impl Rows for Timer {
     @inline fn words(s: Self) -> u64 { Rows.words(s.times) }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.times, i) }
 }
+impl Save for Timer {
+    fn save(s: Self, name: str, mut to: Snapshot) -> () { Save.save(s.times, name, mut to) }
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
+        Save.load(mut s.times, name, mut from)?
+        for i in 0..Rows.words(s.times) { s.soonest.push(std.u64.MAX); s.settle(i) }
+    }
+}

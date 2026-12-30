@@ -1,7 +1,7 @@
 // Random moves on a grid, checked against a plain list by asking everybody how far away they are.
 namespace grimoire_grid.tests
 
-@derive(grimoire.Store, Default)
+@derive(grimoire.Store, grimoire.Save, Default)
 pub struct World { pub ents: grimoire.Entities, pub spots: grimoire_grid.Grid }
 
 pub struct Being { pub row: grimoire.Row, pub live: bool = true, pub at: Option<grimoire_grid.Spot> = .None }
@@ -68,6 +68,9 @@ test "a search finds exactly those who are there" (seed: u64, mut t: std.Tape) {
         if i % 15 == 0 { check(w, all, mut t, wide) }
     }
     check(w, all, mut t, wide)
+    let s = grimoire.snapshot(w, 0)
+    let back = s.load<World>() catch { _ => { assert false; return } }
+    check(back, all, mut t, wide)
     let _ = seed
 }
 test "a search from outside the world finds nobody at its edge" {
@@ -79,4 +82,16 @@ test "a search from outside the world finds nobody at its edge" {
     assert got.is_empty()
     w.spots.around([0], .{ x: grimoire_grid.HIGH + 2, y: grimoire_grid.LOW - 2 }, 2, mut got)
     assert got == [r]
+}
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct Loose { pub ents: grimoire.Entities, pub spots: grimoire.Paged<grimoire_grid.Spot> }
+test "a saved place outside the world is refused" {
+    let w: Loose = Default.default()
+    let r = w.ents.spawn()
+    w.spots.put(r, .{ x: 5 })
+    let good = grimoire.snapshot(w, 0)
+    assert (try { let b = good.load<World>()?; b.spots.get(r) == .Some(.{ x: 5 }) } catch { _ => false })
+    w.spots.put(r, .{ x: grimoire_grid.HIGH + 1 })
+    let bad = grimoire.snapshot(w, 0)
+    assert (try { let _b = bad.load<World>()?; false } catch { grimoire.SaveError.Broken { name } => name == "spots", _ => false })
 }

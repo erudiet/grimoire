@@ -1,0 +1,32 @@
+namespace tactics
+
+/// Fights battles for `orders` orders, in two worlds. One of them is saved, loaded, undone and played again all
+/// the time, and must stay the same as the other. Returns a number for all that happened and how many
+/// battles it took, or nothing if they differ.
+pub fn two_ways(orders: u64) -> Option<(u64, u64)> {
+    let sum: u64 = 0
+    let seed: u64 = 1
+    let (a, b) = (Battle.new(seed, 6), Battle.new(seed, 6))
+    for i in 0..orders {
+        if a.is_over() || a.w.turn.it.n > 200 { seed += 1; a = Battle.new(seed, 6); b = Battle.new(seed, 6) }
+        let o = a.think()
+        if !carry_out(mut a.w, seed, o) || !b.order(o) { return .None }
+        if i % 3 == 0 { if !b.undo() || !b.order(o) { return .None } }
+        if i % 7 == 0 && b.past.len() > 3 {
+            // Three orders back, and forward again by another road: they are the same orders.
+            let again: Vec<Order> = []
+            for _ in 0..3 { if !b.undo() { return .None }; again.push(b.think()) }
+            for k in 0..3 { if !b.order(again[2 - k]) { return .None } }
+        }
+        let h = grimoire.digest(a.w)
+        if h != grimoire.digest(b.w) { return .None }
+        sum = std.hash.mix64(sum ^ h)
+        if b.past.len() > 20 { b.past.clear() }
+    }
+    .Some((sum, seed))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = if two_ways(10_000) is .Some((n, battles)) { "10000 orders in $battles battles, both ways the same: $n" } else { "the two worlds differ" }
+    std.sys.Stdio.write_out("$text\n")?
+}

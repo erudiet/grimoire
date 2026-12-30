@@ -39,3 +39,13 @@ impl<K> Rows for Index<K> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.keys) }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.keys, i) }
 }
+impl<K: Clone + Default + Eq + Hash + Fields + std.Storable> Save for Index<K> {
+    fn save(s: Self, name: str, mut to: Snapshot) -> () { Save.save(s.keys, name, mut to) }
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
+        Save.load(mut s.keys, name, mut from)?
+        let at = Cursor.new()
+        while at.next(s.keys) is .Some(r) { let k = copy_of<K>(s.keys.at(r)); let _ = s.rows.put(move k, r) }
+        if s.rows.len() != Store.count(s.keys) { fail SaveError.Broken { name: name.clone() } }
+    }
+}
+priv fn copy_of<K: Clone + std.Storable>(k: K) -> K { k.clone() }

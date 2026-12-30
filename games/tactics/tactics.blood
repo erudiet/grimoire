@@ -1,0 +1,199 @@
+// A turn-based battle on a small board. Everything that happens is an order, any order can be undone, and the
+// computer picks its orders by trying them out on a copy of the world.
+// It is here to keep `grimoire` honest: a few dozen entities, no clock, and a world that is copied all the time.
+namespace tactics
+
+@derive(Copy, Default, grimoire.Data)
+pub struct Unit { pub side: u32 = 0, pub hp: i32 = 0, pub hit: i32 = 0, pub reach: u32 = 1, pub ready: bool = true }
+@derive(Copy, Eq, Default, grimoire.Data)
+pub struct Turn { pub n: u64 = 0, pub side: u32 = 0, pub orders: u64 = 0 }
+@derive(Copy, Eq, grimoire.Data)
+pub enum Order {
+    Walk { who: grimoire.Entity, dx: i32, dy: i32 }
+    Strike { who: grimoire.Entity, whom: grimoire.Entity }
+    /// Stand in for a friend: the next blows at them land here.
+    Guard { who: grimoire.Entity, whom: grimoire.Entity }
+    EndTurn
+}
+@derive(Default, grimoire.Data)
+pub struct Fell { pub name: str = "", pub turn: u64 = 0 }
+
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct World {
+    pub ents: grimoire.Entities
+    pub spots: grimoire_grid.Grid
+    pub units: grimoire.Paged<Unit>
+    pub names: grimoire.Index<str>
+    pub guards: grimoire.Links<(), grimoire.Loose>
+    /// Shields, each with what it stops. They are lost with their bearer.
+    pub held_by: grimoire.Links<i32, grimoire.Bound>
+    /// When a stunned unit can act again, in turns.
+    pub stunned: grimoire.Timer
+    pub fallen: grimoire.Queue<Fell>
+    pub turn: grimoire.Res<Turn>
+}
+
+pub const SIZE: i32 = 12
+priv const STUN: u64 = 1
+priv const PICK: u64 = 2
+priv const SETUP: u64 = 3
+
+pub struct Battle {
+    pub w: World
+    pub seed: u64 = 0
+    /// The world before each order that can still be undone.
+    pub past: Vec<grimoire.Snapshot> = []
+}
+
+pub fn Battle.new(seed: u64, each: u32) -> Battle {
+    let w: World = Default.default()
+    let luck = grimoire.chance(seed, grimoire.NOBODY, 0, SETUP)
+    for i in 0..each * 2 {
+        let side = i % 2
+        let r = w.ents.spawn()
+        w.units.put(r, Unit { side, hp: 20 + luck.range_i32(0, 10), hit: 4 + luck.range_i32(0, 6), reach: if i % 5 == 0 { 3 } else { 1 } })
+        w.spots.put(r, .{ x: (i / 2).to_i32() % SIZE, y: if side == 0 { 1 + (i / 2 / SIZE.to_u32()).to_i32() } else { SIZE - 2 - (i / 2 / SIZE.to_u32()).to_i32() } })
+        let _ = w.names.put(r, "${if side == 0 { "red" } else { "blue" }} ${i / 2}")
+        if i % 3 == 0 { let shield = w.ents.spawn(); w.held_by.put(shield, r, 2) }
+    }
+    Battle { w, seed }
+}
+/// Gives an order. Says whether it was allowed, and changes nothing when it wasn't.
+pub fn Battle.order(mut b: Battle, o: Order) -> bool {
+    let before = grimoire.snapshot(b.w, 1)
+    if !carry_out(mut b.w, b.seed, o) { return false }
+    b.past.push(move before)
+    true
+}
+/// Takes back the last order.
+pub fn Battle.undo(mut b: Battle) -> bool {
+    let .Some(s) = b.past.try_pop() else { return false }
+    b.w = s.load<World>() catch { _ => return false }
+    true
+}
+
+priv fn on_board(x: i32, y: i32) -> bool { x >= 0 && x < SIZE && y >= 0 && y < SIZE }
+/// Whoever may act now, if this is one of them.
+priv fn actor(w: World, who: grimoire.Entity) -> Option<grimoire.Row> {
+    let .Some(r) = w.ents.find(who) else { return .None }
+    let .Some(u) = w.units.get_view(r) else { return .None }
+    if u.ready && u.side == w.turn.it.side && !w.stunned.has(r) { .Some(r) } else { .None }
+}
+priv fn apart(w: World, a: grimoire.Row, b: grimoire.Row) -> u32 {
+    let (.Some(p), .Some(q)) = (w.spots.get(a), w.spots.get(b)) else { return 1000 }
+    std.num.max((p.x - q.x).abs(), (p.y - q.y).abs()).to_u32()
+}
+
+pub fn carry_out(mut w: World, seed: u64, o: Order) -> bool {
+    let done = match o {
+        .Walk { who, dx, dy } => walk(mut w, who, dx, dy)
+        .Strike { who, whom } => strike(mut w, seed, who, whom)
+        .Guard { who, whom } => guard(mut w, who, whom)
+        .EndTurn => { end_turn(mut w); true }
+    }
+    if done { w.turn.it.orders += 1 }
+    done
+}
+priv fn walk(mut w: World, who: grimoire.Entity, dx: i32, dy: i32) -> bool {
+    let .Some(r) = actor(w, who) else { return false }
+    let .Some(s) = w.spots.get(r) else { return false }
+    let to: grimoire_grid.Spot = .{ layer: s.layer, x: s.x + dx, y: s.y + dy }
+    if (dx == 0 && dy == 0) || dx.abs() > 2 || dy.abs() > 2 || !on_board(to.x, to.y) { return false }
+    let there: Vec<grimoire.Row> = []
+    w.spots.around([to.layer], to, 0, mut there)
+    if !there.is_empty() { return false }
+    w.spots.put(r, to)
+    w.guards.drop_from(r)
+    let _ = w.units.edit(r) { mut u => u.ready = false }
+    true
+}
+priv fn guard(mut w: World, who: grimoire.Entity, whom: grimoire.Entity) -> bool {
+    let (.Some(r), .Some(q)) = (actor(w, who), w.ents.find(whom)) else { return false }
+    if r == q || !w.units.has(q) || w.units.at(q).side != w.units.at(r).side || apart(w, r, q) > 1 { return false }
+    w.guards.set(r, q, ())
+    let _ = w.units.edit(r) { mut u => u.ready = false }
+    true
+}
+priv fn strike(mut w: World, seed: u64, who: grimoire.Entity, whom: grimoire.Entity) -> bool {
+    let (.Some(r), .Some(q)) = (actor(w, who), w.ents.find(whom)) else { return false }
+    if !w.units.has(q) { return false }
+    let me = w.units.get(r)
+    if w.units.at(q).side == me.side || apart(w, r, q) > me.reach { return false }
+    let _ = w.units.edit(r) { mut u => u.ready = false }
+    // The first who guards them and is still beside them takes it.
+    let hurt: grimoire.Row = q
+    let found = false
+    w.guards.each_to(q) { g, _v => if !found && apart(w, g, q) <= 1 { hurt = g; found = true } }
+    let stops: i32 = 0
+    w.held_by.each_to(hurt) { _shield, v => stops += v }
+    let harm = std.num.max(1, me.hit - stops)
+    let _ = w.units.edit(hurt) { mut u => u.hp -= harm }
+    if w.units.at(hurt).hp <= 0 {
+        let name = if w.names.key(hurt) is .Some(n) { n.to_owned() } else { "" }
+        w.fallen.send(Fell { name, turn: w.turn.it.n })
+        grimoire.despawn(mut w, hurt)
+    } else {
+        let luck = grimoire.chance(seed, w.ents.id(hurt), w.turn.it.orders, STUN)
+        if luck.below(6) == 0 { w.stunned.put(hurt, w.turn.it.n + 2) }
+    }
+    true
+}
+priv fn end_turn(mut w: World) {
+    w.turn.it.n += 1
+    w.turn.it.side = 1 - w.turn.it.side
+    grimoire.each(mut w.units) { _r, mut u => u.ready = true }
+    let at = grimoire.Cursor.new()
+    while at.next_due(mut w.stunned, w.turn.it.n) is .Some(_) {}
+}
+
+/// Units still standing on a side, and their strength together.
+pub fn standing(w: World, side: u32) -> (u64, i32) {
+    let n: u64 = 0
+    let hp: i32 = 0
+    grimoire.scan(w.units) { _r, u => if u.side == side { n += 1; hp += u.hp } }
+    (n, hp)
+}
+/// How a side is doing. Close to the enemy is better than far away.
+priv fn score(w: World, side: u32) -> i32 {
+    let (mine, my_hp) = standing(w, side)
+    let (theirs, their_hp) = standing(w, 1 - side)
+    let gap: i32 = 0
+    let at = grimoire.Cursor.new()
+    while at.next(w.units) is .Some(r) {
+        if w.units.at(r).side != side { continue }
+        let near: u32 = 40
+        let to = grimoire.Cursor.new()
+        while to.next(w.units) is .Some(q) { if w.units.at(q).side != side { near = std.num.min(near, apart(w, r, q)) } }
+        gap += near.to_i32()
+    }
+    (mine.to_i32() - theirs.to_i32()) * 100 + (my_hp - their_hp) * 10 - gap
+}
+/// The best of a few orders for the first who can act, each tried out on a copy of the world.
+pub fn Battle.think(b: Battle) -> Order {
+    let first: Option<grimoire.Row> = .None
+    let at = grimoire.Cursor.new()
+    while at.next(b.w.units) is .Some(r) { if actor(b.w, b.w.ents.id(r)).is_some() { first = .Some(r); break } }
+    let .Some(r) = first else { return .EndTurn }
+    let who = b.w.ents.id(r)
+    let side = b.w.turn.it.side
+    let luck = grimoire.chance(b.seed, who, b.w.turn.it.orders, PICK)
+    let maybe: Vec<Order> = []
+    for _ in 0..4 { maybe.push(.Walk { who, dx: luck.range_i32(-2, 3), dy: luck.range_i32(-2, 3) }) }
+    let near: Vec<grimoire.Row> = []
+    if b.w.spots.get(r) is .Some(s) { b.w.spots.around([s.layer], s, 3, mut near) }
+    for q in near {
+        let whom = b.w.ents.id(q)
+        if b.w.units.at(q).side == side { if luck.below(8) == 0 { maybe.push(.Guard { who, whom }) } } else { maybe.push(.Strike { who, whom }) }
+    }
+    let now = grimoire.snapshot(b.w, 1)
+    let best: Order = .EndTurn
+    let most = std.i32.MIN
+    for o in maybe {
+        let copy = now.load<World>() catch { _ => return .EndTurn }
+        if !carry_out(mut copy, b.seed, o) { continue }
+        let s = score(copy, side)
+        if s > most { most = s; best = o }
+    }
+    best
+}
+pub fn Battle.is_over(b: Battle) -> bool { standing(b.w, 0).0 == 0 || standing(b.w, 1).0 == 0 }

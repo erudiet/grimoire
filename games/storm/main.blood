@@ -13,5 +13,21 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     }
     let allocs = std.perf.heap_allocs() - before
     times.sort()
-    std.sys.Stdio.write_out("alive=${grimoire.Store.count(s.w.ents)} hits=${s.landed} step: median=${times[500] / 1000}us p99=${times[990] / 1000}us  allocations in 1000 steps=$allocs  digest=${s.digest()}\n")?
+    std.sys.Stdio.write_out("alive=${grimoire.Store.count(s.w.ents)} hits=${s.w.landed.it} step: median=${times[500] / 1000}us p99=${times[990] / 1000}us  allocations in 1000 steps=$allocs  digest=${grimoire.digest(s.w)}\n")?
+    // Saving, loading, and whether the storm goes on the same from there.
+    let (save, load) = (std.u64.MAX, std.u64.MAX)
+    let size: u64 = 0
+    for _ in 0..10 {
+        let t = std.perf.now_ns()
+        let bytes = grimoire.snapshot(s.w, 1).bytes()
+        let u = std.perf.now_ns()
+        let w = (try { let file = grimoire.Snapshot.open(bytes)?; file.load<World>()? } catch { e => { std.sys.Stdio.write_out("$e\n")?; return } })
+        load = std.num.min(load, std.perf.now_ns() - u)
+        save = std.num.min(save, u - t)
+        size = bytes.len()
+        let back = Storm.of(move w)
+        for _ in 0..10 { s.step(); back.step() }
+        if grimoire.digest(s.w) != grimoire.digest(back.w) { std.sys.Stdio.write_out("the loaded storm differs\n")? }
+    }
+    std.sys.Stdio.write_out("save=${save / 1000}us load=${load / 1000}us size=${size / 1024}KB digest=${grimoire.digest(s.w)}\n")?
 }

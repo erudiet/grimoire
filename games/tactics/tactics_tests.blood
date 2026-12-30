@@ -1,0 +1,41 @@
+namespace tactics.tests
+
+test "undo brings back exactly what was there" {
+    let b = tactics.Battle.new(4, 5)
+    let marks: Vec<u64> = []
+    for _ in 0..60 {
+        marks.push(grimoire.digest(b.w))
+        assert b.order(b.think())
+    }
+    while marks.try_pop() is .Some(m) { assert b.undo() && grimoire.digest(b.w) == m }
+    assert !b.undo() && b.w.turn.it.n == 0
+}
+test "an order that isn't allowed changes nothing" {
+    let b = tactics.Battle.new(4, 5)
+    let at = grimoire.Cursor.new()
+    let (.Some(red), .Some(blue)) = (b.w.names.find("red 0"), b.w.names.find("blue 0")) else { assert false; return }
+    let _ = at
+    let (r, q) = (b.w.ents.id(red), b.w.ents.id(blue))
+    let before = grimoire.digest(b.w)
+    for o in [tactics.Order.Strike { who: r, whom: q }, .Walk { who: q, dx: 1, dy: 0 }, .Walk { who: r, dx: 1, dy: 0 }, .Guard { who: r, whom: r }, .Walk { who: grimoire.NOBODY, dx: 1, dy: 1 }] {
+        assert !b.order(o)
+    }
+    assert grimoire.digest(b.w) == before && b.past.is_empty()
+}
+test "a guard takes the blow, and a shield goes with its bearer" {
+    let b = tactics.Battle.new(4, 3)
+    let (.Some(red), .Some(friend), .Some(blue)) = (b.w.names.find("red 0"), b.w.names.find("red 1"), b.w.names.find("blue 0")) else { assert false; return }
+    let shields = grimoire.Store.count(b.w.held_by)
+    b.w.spots.put(red, .{ x: 5, y: 5 }); b.w.spots.put(friend, .{ x: 6, y: 5 }); b.w.spots.put(blue, .{ x: 5, y: 6 })
+    let (r, f, q) = (b.w.ents.id(red), b.w.ents.id(friend), b.w.ents.id(blue))
+    let _ = b.w.units.edit(red) { mut u => u.hp = 1 }
+    assert b.order(.Guard { who: r, whom: f }) && b.order(.EndTurn)
+    let hp = b.w.units.at(friend).hp
+    assert b.order(.Strike { who: q, whom: f })
+    assert b.w.ents.find(r).is_none() && b.w.units.at(friend).hp == hp && b.w.names.find("red 0").is_none()
+    assert grimoire.Store.count(b.w.held_by) == shields - 1 && b.w.fallen.len() == 1
+    assert b.undo() && b.w.ents.find(r) == .Some(red) && b.w.held_by.count_to(red) == 1 && b.w.fallen.len() == 0
+}
+test "a battle that is saved, undone and replayed all the time goes the same way" {
+    assert tactics.two_ways(150).is_some()
+}

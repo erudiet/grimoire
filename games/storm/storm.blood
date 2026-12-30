@@ -3,12 +3,12 @@
 // movement, and no tiles, players or clock.
 namespace storm
 
-@derive(Copy, Default) pub struct Vec2 { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+@derive(Copy, Default, grimoire.Data) pub struct Vec2 { pub x: f32 = 0.0, pub y: f32 = 0.0 }
 /// What a bullet does, and to whom it won't.
-@derive(Copy, Default) pub struct Shot { pub by: grimoire.Entity = grimoire.NOBODY, pub harm: u32 = 0 }
-@derive(Copy, Default) pub struct Gun { pub angle: f32 = 0.0, pub turn: f32 = 0.0 }
+@derive(Copy, Default, grimoire.Data) pub struct Shot { pub by: grimoire.Entity = grimoire.NOBODY, pub harm: u32 = 0 }
+@derive(Copy, Default, grimoire.Data) pub struct Gun { pub angle: f32 = 0.0, pub turn: f32 = 0.0 }
 
-@derive(grimoire.Store, Default)
+@derive(grimoire.Store, grimoire.Save, Default)
 pub struct World {
     pub ents: grimoire.Entities
     pub pos: grimoire.Paged<Vec2>
@@ -18,7 +18,9 @@ pub struct World {
     pub fades: grimoire.Timer
     pub hull: grimoire.Packed<u32>
     pub gun: grimoire.Packed<Gun>
-    pub hits: grimoire.Queue<Hit>
+    /// Dealt with in the step they land, so there are none to save.
+    pub hits: grimoire.Unsaved<grimoire.Queue<Hit>>
+    pub landed: grimoire.Res<u64>
     pub step: grimoire.Res<u64>
 }
 
@@ -33,13 +35,17 @@ pub struct Storm {
     pub dead: grimoire.Mask
     /// Which ships reach into each cell. Rebuilt every step, and its memory kept.
     pub cells: Vec<Vec<grimoire.Row>>
-    pub landed: u64 = 0
 }
 @derive(Copy) pub struct Hit { pub ship: grimoire.Row, pub harm: u32 }
 
-pub fn Storm.new(ships: u64) -> Storm {
-    let s = Storm { w: Default.default(), dead: Default.default(), cells: [] }
+/// Goes on with a world that is there already.
+pub fn Storm.of(move w: World) -> Storm {
+    let s = Storm { w, dead: Default.default(), cells: [] }
     for _ in 0..CELLS * CELLS { s.cells.push(Vec.with_capacity(16)) }
+    s
+}
+pub fn Storm.new(ships: u64) -> Storm {
+    let s = Storm.of(Default.default())
     let rng: u64 = 0x9e37_79b9_7f4a_7c15
     for i in 0..ships {
         let r = s.w.ents.spawn()
@@ -59,7 +65,7 @@ pub fn Storm.step(mut s: Storm) {
     drift(mut s.w.pos, s.w.vel)
     fade(mut s.w.fades, s.w.step.it, mut s.dead)
     s.find_ships()
-    strike(s.w.pos, s.w.shot, s.w.ents, s.cells, mut s.w.hits, mut s.dead)
+    strike(s.w.pos, s.w.shot, s.w.ents, s.cells, mut s.w.hits.it, mut s.dead)
     s.hurt()
     grimoire.despawn_all(mut s.w, s.dead)
     s.dead.clear()
@@ -134,20 +140,11 @@ pub fn strike(pos: grimoire.Paged<Vec2>, shot: grimoire.Paged<Shot>, ents: grimo
 
 priv fn Storm.hurt(mut s: Storm) {
     let at: grimoire.Reader = Default.default()
-    while at.next(s.w.hits) is .Some(h) {
+    while at.next(s.w.hits.it) is .Some(h) {
         let gone = false
         let _ = s.w.hull.edit(h.ship) { mut n => n = n.saturating_sub(h.harm); gone = n == 0 }
         if gone { let _ = s.dead.add(h.ship) }
-        s.landed += 1
+        s.w.landed.it += 1
     }
-    s.w.hits.clear()
-}
-
-/// One number for the whole state, to compare two runs.
-pub fn Storm.digest(s: Storm) -> u64 {
-    let h: u64 = 0xcbf2_9ce4_8422_2325
-    grimoire.scan2(s.w.pos, s.w.vel) { r, p, v =>
-        for x in [r.index(), p.x.to_bits().to_u64(), p.y.to_bits().to_u64(), v.x.to_bits().to_u64()] { h = (h ^ x).wrapping_mul(0x100_0000_01b3) }
-    }
-    h ^ s.landed
+    s.w.hits.it.clear()
 }

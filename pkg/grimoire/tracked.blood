@@ -37,11 +37,14 @@ pub struct Tracked<T> {
 }
 /// Gives an entity a value, in place of any it had.
 pub fn Tracked.put<T: Default + std.Storable>(mut s: Tracked<T>, r: Row, move v: T) {
+    s.room(r)
+    s.rows.put(r, move v)
+    s.mark(r)
+}
+priv fn Tracked.room<T>(mut s: Tracked<T>, r: Row) {
     let p = r.index() >> 10
     while s.marks.len() <= p { s.marks.push([]); for _ in 0..PAGE_WORDS { s.newest.push(0) } }
     if s.marks[p].is_empty() { s.marks[p] = Vec.filled(PAGE, 0) }
-    s.rows.put(r, move v)
-    s.mark(r)
 }
 /// Changes an entity's value in place, and says whether it had one.
 @inline pub fn Tracked.edit<T: std.Storable>(mut s: Tracked<T>, r: Row, f: (mut T) -> () from {}) -> bool {
@@ -95,6 +98,46 @@ impl<T: Default + std.Storable> Store for Tracked<T> {
     fn count(s: Self) -> u64 { Store.count(s.rows) }
 }
 impl<T> Rows for Tracked<T> {
-    @inline fn words(s: Self) -> u64 { Rows.words(s.rows) }
+    // Those who lost their value may be past the last who has one.
+    @inline fn words(s: Self) -> u64 { s.newest.len() }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.rows, i) }
+}
+impl<T: Default + Fields + std.Storable> Save for Tracked<T> {
+    fn save(s: Self, name: str, mut to: Snapshot) -> () {
+        Save.save(s.rows, name, mut to)
+        let out = std.buf.new<u8>()
+        bind.Pack.pack(s.now, mut out)
+        for p in 0..s.marks.len() {
+            for k in 0..s.marks[p].len() {
+                // How long ago is a smaller number than when.
+                if s.marks[p][k] != 0 { bind.Pack.pack((p << 10) + k, mut out); bind.Pack.pack(s.now - s.marks[p][k], mut out) }
+            }
+        }
+        snap_add(mut to, "$name#marks", "marks", move out)
+    }
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
+        Save.load(mut s.rows, name, mut from)?
+        let .Some(p) = snap_piece(mut from, "$name#marks", "marks")? else {
+            // It was another kind of store, so all of it is news.
+            let at = Cursor.new()
+            while at.next(s.rows) is .Some(r) { s.room(r); s.mark(r) }
+            return
+        }
+        s.unpack(from.pieces[p].bytes.view_of(), from.slots) catch { std.Malformed { .. } => fail SaveError.Broken { name: name.clone() } }
+    }
+}
+priv fn Tracked.unpack<T>(mut s: Tracked<T>, bytes: [u8], slots: u64) fails { std.Malformed } {
+    let r = reader_of(bytes)
+    s.now = bind.Pack.unpack<u64>(bytes, mut r)?
+    while r.at < bytes.len {
+        let i = bind.Pack.unpack<u64>(bytes, mut r)?
+        let ago = bind.Pack.unpack<u64>(bytes, mut r)?
+        if i >= slots || ago >= s.now || s.now > MOST { fail std.Malformed { at: r.at } }
+        s.room(row_of(i))
+        s.marks[i >> 10][i & 1023] = s.now - ago
+        s.newest[i >> 6] = std.num.max(s.newest[i >> 6], s.now - ago)
+    }
+    // Whoever has a value was given it at some time.
+    let at = Cursor.new()
+    while at.next(s.rows) is .Some(k) { s.room(k); if s.marks[k.index() >> 10][k.index() & 1023] == 0 { fail std.Malformed { at: r.at } } }
 }

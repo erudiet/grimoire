@@ -1,0 +1,276 @@
+// A whole world in one value: to save, to go back to, or to compare.
+namespace grimoire
+
+/// Why a snapshot couldn't be read. `name` is the store, or the field of its component, that is the trouble.
+@derive(Eq, Show)
+pub enum SaveError {
+    /// These bytes never were a snapshot.
+    NotASave
+    /// They were, but some have changed or are missing.
+    Damaged
+    /// Made by a later version of Grimoire.
+    TooNew
+    /// The type is no longer what it was. Read it with `fill` into a store of the old type.
+    Changed { name: str, was: str, now: str }
+    /// The world has no place for this. Use `rename` when it moved, or `forget` when it is no longer needed.
+    Unknown { name: str }
+    /// Its content contradicts itself.
+    Broken { name: str }
+}
+
+/// What one store saves of one field, or of itself.
+priv struct Piece { name: str, shape: str, bytes: buf<u8>, used: bool = false }
+
+/// A world as it was. It goes by the names of the stores and fields, so a later version of the game can still
+/// read it: a new store or field starts out with its default. Nothing is ever dropped in silence, so when a
+/// store or field is gone, renamed or of another type, `load` fails and says which.
+///
+///     let old = grimoire.Snapshot.open(bytes)?
+///     if old.version < 2 { let _ = old.rename("combat.hp", "combat.health") }
+///     let w = old.load<World>()?
+pub struct Snapshot {
+    /// The game's own number for how it saves.
+    pub version: u64 = 0
+    priv pieces: Vec<Piece> = []
+    /// Who is alive in it. Known while loading, and checked for every row: a value whose entity doesn't exist
+    /// would end up with whoever is born there. It also keeps a forged file from asking for a lot of memory.
+    priv alive: Mask = Mask {}
+    /// Slots its entities ever had.
+    priv slots: u64 = 0
+}
+
+/// A store that can be saved. Derive it on a world and its groups, beside `Store`.
+@deriver(grimoire.derive_save, uses: [grimoire.each_save, grimoire.each_load])
+pub trait Save {
+    fn save(s: Self, name: str, mut to: Snapshot) -> ()
+    /// Fills an empty store, and leaves it empty when the snapshot has nothing by this name.
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError }
+}
+@inline priv fn under(name: str, field: str) -> str { if name == "" { field.clone() } else { "$name.$field" } }
+pub fn each_save<S: Save>(s: S, name: str, field: str, mut to: Snapshot) { Save.save(s, under(name, field), mut to) }
+pub fn each_load<S: Save>(mut s: S, name: str, field: str, mut from: Snapshot) fails { SaveError } { Save.load(mut s, under(name, field), mut from)? }
+
+/// Takes a snapshot. `version` is for the game itself, to know what to do with old ones.
+pub fn snapshot<W: Save>(w: W, version: u64) -> Snapshot {
+    let s = Snapshot { version }
+    Save.save(w, "", mut s)
+    s
+}
+/// One number for all that a snapshot of this world would hold. Two worlds in the same state have the same.
+pub fn digest<W: Save>(w: W) -> u64 { snapshot(w, 0).digest() }
+pub fn Snapshot.digest(s: Snapshot) -> u64 {
+    let h: u64 = 0
+    for p in s.pieces { h = std.hash.xxh64(p.bytes.view_of(), std.hash.xxh64(std.bytes.of_str(p.name), h)) }
+    h
+}
+
+/// The world as it was. The snapshot stays, so you can go back to it again.
+pub fn Snapshot.load<W: Default + Save + std.Storable>(mut s: Snapshot) -> W fails { SaveError } {
+    let w: W = Default.default()
+    s.start()?
+    Save.load(mut w, "", mut s)?
+    for p in s.pieces { if !p.used { fail SaveError.Unknown { name: p.name.clone() } } }
+    w
+}
+/// Reads one store out of the snapshot into an empty one, and removes it there, for when its type has changed:
+/// fill a store of the old type, `load` the rest, and move the values over. Rows are the same in both. Says
+/// whether it was there.
+pub fn Snapshot.fill<S: Save>(mut s: Snapshot, mut into: S, name: str) -> bool fails { SaveError } {
+    if !s.pieces.any({ p => within_name(p.name, name) }) { return false }
+    s.start()?
+    Save.load(mut into, name, mut s)?
+    let before = s.pieces.len()
+    s.pieces.retain { p => !p.used }
+    s.pieces.len() != before
+}
+priv fn Snapshot.start(mut s: Snapshot) fails { SaveError } {
+    s.alive = Mask {}
+    s.slots = 0
+    let known = false
+    for p in mut s.pieces {
+        p.used = false
+        if p.shape != "entities" { continue }
+        // A world has one `Entities`.
+        if known { fail SaveError.Broken { name: p.name.clone() } }
+        known = true
+        s.slots = alive_in(p.bytes.view_of(), mut s.alive) catch { std.Malformed { .. } => fail SaveError.Broken { name: p.name.clone() } }
+    }
+}
+/// Whether `piece` belongs to a group, store or field called `name`.
+priv fn within_name(piece: str, name: str) -> bool {
+    piece == name || piece.starts_with("$name.") || piece.starts_with("$name#")
+}
+/// Gives a group, store or field another name, with all that is in it. Says whether it was there.
+pub fn Snapshot.rename(mut s: Snapshot, from: str, to: str) -> bool {
+    let any = false
+    for p in mut s.pieces {
+        if within_name(p.name, from) { let rest = p.name[from.len()..p.name.len()]; p.name = "$to$rest"; any = true }
+    }
+    any
+}
+/// Drops a group, store or field for good. Says whether it was there.
+pub fn Snapshot.forget(mut s: Snapshot, name: str) -> bool {
+    let before = s.pieces.len()
+    s.pieces.retain { p => !within_name(p.name, name) }
+    s.pieces.len() != before
+}
+
+/// Counts that only go up are refused past this, so that they can't run over.
+priv const MOST: u64 = 0x4000_0000_0000_0000
+priv const MAGIC: [u8; 5] = [71, 82, 73, 77, 1]
+/// The snapshot as bytes, to put in a file or send. The same world gives the same bytes on every machine.
+pub fn Snapshot.bytes(s: Snapshot) -> Vec<u8> {
+    let body = std.buf.new<u8>()
+    bind.Pack.pack(s.version, mut body)
+    bind.Pack.pack(s.pieces.len(), mut body)
+    for p in s.pieces {
+        bind.Pack.pack(p.name, mut body)
+        bind.Pack.pack(p.shape, mut body)
+        bind.pack_u8_buf(p.bytes, mut body)
+    }
+    let out: Vec<u8> = Vec.with_capacity(body.len() + 13)
+    for b in MAGIC { out.push(b) }
+    out.push_u64_le(std.hash.xxh64(body.view_of(), 0))
+    out.push_bytes(body.view_of())
+    out
+}
+/// Reads back what `bytes` made.
+pub fn Snapshot.open(bytes: [u8]) -> Snapshot fails { SaveError } {
+    for i in 0..4u64 { if i >= bytes.len || bytes[i] != MAGIC[i] { fail SaveError.NotASave } }
+    if bytes.len < 13 { fail SaveError.Damaged }
+    if bytes[4] != MAGIC[4] { fail SaveError.TooNew }
+    let body = bytes[13..bytes.len]
+    if std.hash.xxh64(body, 0) != std.bytes.load_u64_le(bytes, 5) { fail SaveError.Damaged }
+    unpack_pieces(body) catch { std.Malformed { .. } => fail SaveError.Damaged }
+}
+priv fn unpack_pieces(body: [u8]) -> Snapshot fails { std.Malformed } {
+    let r = reader_of(body)
+    let s = Snapshot { version: bind.Pack.unpack<u64>(body, mut r)? }
+    let n = bind.Pack.unpack<u64>(body, mut r)?
+    for _ in 0..n {
+        let name = bind.Pack.unpack<str>(body, mut r)?
+        let shape = bind.Pack.unpack<str>(body, mut r)?
+        s.pieces.push(Piece { name, shape, bytes: bind.unpack_u8_buf(body, mut r)? })
+    }
+    bind.finished(body, r)?
+    s
+}
+/// Allows as much work as the bytes could ask for honestly.
+priv fn reader_of(bytes: [u8]) -> bind.Reader { bind.reader_with_budget(0, bytes.len * 256 + 1_048_576, 1_048_576) }
+
+// What the stores write themselves with.
+
+priv fn snap_add(mut s: Snapshot, name: str, shape: str, move bytes: buf<u8>) { s.pieces.push(Piece { name: name.clone(), shape: shape.clone(), bytes: move bytes }) }
+/// Finds a piece, checks its type, and marks it as read.
+priv fn snap_piece(mut s: Snapshot, name: str, shape: str) -> Option<u64> fails { SaveError } {
+    for i in 0..s.pieces.len() {
+        if !s.pieces[i].used && s.pieces[i].name == name {
+            if s.pieces[i].shape != shape { fail SaveError.Changed { name: name.clone(), was: s.pieces[i].shape.clone(), now: shape.clone() } }
+            s.pieces[i].used = true
+            return .Some(i)
+        }
+    }
+    .None
+}
+/// Which rows a store holds. Words at the end that are empty are left out, so memory once used doesn't show.
+priv fn snap_add_rows(mut s: Snapshot, name: str, m: Mask) {
+    let n = m.words.len()
+    while n > 0 && m.words[n - 1] == 0 { n -= 1 }
+    let out = std.buf.new<u8>()
+    for i in 0..n { bind.put_le(mut out, m.words[i], 8) }
+    snap_add(mut s, name, "rows", move out)
+}
+priv fn snap_rows(mut s: Snapshot, name: str) -> Option<Mask> fails { SaveError } {
+    let .Some(p) = snap_piece(mut s, name, "rows")? else { return .None }
+    let len = s.pieces[p].bytes.len()
+    if len % 8 != 0 { fail SaveError.Broken { name: name.clone() } }
+    let m = Mask {}
+    if len == 0 { return .Some(m) }
+    mask_grow(mut m, len / 8 - 1)
+    for i in 0..len / 8 {
+        let w = std.bytes.load_u64_le(s.pieces[p].bytes.view_of(), i * 8)
+        m.words[i] = w
+        if w & ~Rows.bits(s.alive, i) != 0 { fail SaveError.Broken { name: name.clone() } }
+    }
+    .Some(m)
+}
+
+/// Many values of one type, taken apart by field.
+priv struct Columns { bufs: Vec<buf<u8>> }
+priv fn columns_for<T: Fields>() -> Columns {
+    let c = Columns { bufs: [] }
+    for _ in 0..Fields.count<T>() { c.bufs.push(std.buf.new<u8>()) }
+    c
+}
+@inline priv fn columns_add<T: Fields>(mut c: Columns, v: T) { for k in 0..Fields.count<T>() { Fields.pack_field(v, k, mut c.bufs[k]) } }
+priv fn columns_done<T: Fields>(move c: Columns, name: str, mut to: Snapshot) {
+    let k: u64 = 0
+    for b in move c.bufs {
+        let shape: Shape = Default.default()
+        Fields.shape_of<T>(k, mut shape)
+        snap_add(mut to, under(name, Fields.name<T>(k)), shape.text, move b)
+        k += 1
+    }
+}
+/// The same, read back. Fields that the snapshot doesn't have keep their default.
+priv struct Reading { name: str, at: Vec<(u64, u64, bind.Reader)> }
+priv fn snap_reading<T: Fields>(mut s: Snapshot, name: str) -> Reading fails { SaveError } {
+    let c = Reading { name: name.clone(), at: [] }
+    for k in 0..Fields.count<T>() {
+        let shape: Shape = Default.default()
+        Fields.shape_of<T>(k, mut shape)
+        if snap_piece(mut s, under(name, Fields.name<T>(k)), shape.text)? is .Some(p) { c.at.push((p, k, reader_of(s.pieces[p].bytes.view_of()))) }
+    }
+    c
+}
+priv fn read_next<T: Default + Fields + std.Storable>(mut c: Reading, s: Snapshot) -> T fails { SaveError } {
+    let v: T = Default.default()
+    for i in 0..c.at.len() {
+        let (p, k, _r) = c.at[i]
+        Fields.unpack_field(mut v, k, s.pieces[p].bytes.view_of(), mut c.at[i].2) catch { std.Malformed { .. } => fail SaveError.Broken { name: s.pieces[p].name.clone() } }
+    }
+    v
+}
+/// Refuses values that belong to nobody.
+priv fn read_done(c: Reading, s: Snapshot) fails { SaveError } {
+    for (p, _k, r) in c.at { if r.at != s.pieces[p].bytes.len() { fail SaveError.Broken { name: s.pieces[p].name.clone() } } }
+}
+
+/// A store that isn't saved, and is empty in a world that was loaded: for what is worked out again every step.
+@derive(Default)
+pub struct Unsaved<S> { pub it: S }
+impl<S: Store> Store for Unsaved<S> {
+    @inline fn clear_row(mut s: Self, r: Row, mut also: Vec<Row>) -> () { Store.clear_row(mut s.it, r, mut also) }
+    @inline fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () { Store.clear_word(mut s.it, i, dead, mut also) }
+    fn count(s: Self) -> u64 { Store.count(s.it) }
+}
+impl<S> Save for Unsaved<S> {
+    fn save(_s: Self, _name: str, mut _to: Snapshot) -> () {}
+    fn load(mut _s: Self, _name: str, mut _from: Snapshot) -> () fails { SaveError } {}
+}
+
+@budget(max_steps: 4000000)
+pub fn grimoire.derive_save(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let b = std.meta.builder(s)
+        let save = std.meta.declared_use(s, "grimoire.each_save")?
+        let load = std.meta.declared_use(s, "grimoire.each_load")?
+        let w = std.meta.param(mut b, 0u32)
+        let name = std.meta.param(mut b, 1u32)
+        let snap = std.meta.param(mut b, 2u32)
+        let out: Vec<std.meta.Expr> = []
+        let back: Vec<std.meta.Expr> = []
+        for f in s.fields() {
+            let part = std.meta.field_expr(mut b, w, f.name)
+            let field = f.name.clone()
+            out.push(quote { $save($part, $name, $field, mut $snap) })
+            back.push(quote { $load(mut $part, $name, $field, mut $snap)? })
+        }
+        let by_out = std.meta.block_stmts(mut b, out)
+        let by_back = std.meta.block_stmts(mut b, back)
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "save", overflow: .Default, body: by_out },
+            std.meta.ImplFn { name: "load", overflow: .Default, body: by_back },
+        ])
+    } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

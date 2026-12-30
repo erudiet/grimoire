@@ -2,7 +2,7 @@
 // are few and die often, so that slots are used again and again.
 namespace grimoire.tests.ties
 
-@derive(grimoire.Store, Default)
+@derive(grimoire.Store, grimoire.Save, Default)
 pub struct World {
     pub likes: grimoire.Links<u64, grimoire.Loose>
     pub ents: grimoire.Entities
@@ -209,6 +209,19 @@ priv fn Model.write(mut m: Model, i: u64, j: u64, bound: bool, v: u64) -> bool {
     false
 }
 
+/// The same world, by way of a file.
+pub fn reloaded(w: World) -> World {
+    let bytes = grimoire.snapshot(w, 3).bytes()
+    let back: World = Default.default()
+    let ok = try {
+        let s = grimoire.Snapshot.open(bytes)?
+        assert s.version == 3
+        back = s.load<World>()?
+        true
+    } catch { e => dbg("$e") == "" }
+    assert ok && grimoire.digest(back) == grimoire.digest(w) && grimoire.snapshot(back, 3).bytes() == bytes
+    back
+}
 test "links, timers, keys and changes are what plain lists say they should be" (seed: u64, mut t: std.Tape) {
     let w: World = Default.default()
     let m = Model {}
@@ -223,6 +236,8 @@ test "links, timers, keys and changes are what plain lists say they should be" (
     for i in 0..200u64 {
         step(mut w, mut m, mut t)
         if i % 20 == 0 { check(w, m) }
+        // Go on in a world that was saved and loaded, as if nothing had happened.
+        if t.pick(40) == 0 { w = reloaded(w); check(w, m) }
     }
     check(w, m)
     look(w, mut m)

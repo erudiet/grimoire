@@ -4,7 +4,7 @@ test "the same storm comes out the same twice" {
     let a = storm.Storm.new(30)
     let b = storm.Storm.new(30)
     for _ in 0..150 { a.step(); b.step() }
-    assert a.digest() == b.digest() && a.landed == b.landed && a.landed > 0
+    assert grimoire.digest(a.w) == grimoire.digest(b.w) && a.w.landed.it == b.w.landed.it && a.w.landed.it > 0
 }
 
 test "every bullet ends, and nothing is left of it" {
@@ -31,6 +31,6 @@ test "a ship that loses its hull is gone, and its bullets fly on" {
     s.w.fades.put(b, s.w.step.it + 9)
     let shots = grimoire.Store.count(s.w.shot)
     s.step()
-    assert s.w.ents.find(id).is_none() && s.landed == 1
+    assert s.w.ents.find(id).is_none() && s.w.landed.it == 1
     assert grimoire.Store.count(s.w.hull) == 1 && grimoire.Store.count(s.w.shot) >= shots + 15
 }

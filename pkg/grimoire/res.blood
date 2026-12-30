@@ -9,3 +9,16 @@ impl<T> Store for Res<T> {
     fn clear_word(mut s: Self, _i: u64, _dead: u64, mut _also: Vec<Row>) -> () {}
     fn count(s: Self) -> u64 { 0 }
 }
+impl<T: Default + Fields + std.Storable> Save for Res<T> {
+    fn save(s: Self, name: str, mut to: Snapshot) -> () {
+        let c = columns_for<T>()
+        columns_add(mut c, s.it)
+        columns_done<T>(move c, name, mut to)
+    }
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
+        let c = snap_reading<T>(mut from, name)?
+        if c.at.is_empty() { return }
+        s.it = read_next<T>(mut c, from)?
+        read_done(c, from)?
+    }
+}

@@ -6,7 +6,7 @@ namespace grimoire_grid
 ///
 /// Whoever is in another layer is somewhere else altogether: another floor, another map, or a copy of a place
 /// that only some may enter. `x` and `y` go from `LOW` to `HIGH`.
-@derive(Copy, Eq, Default)
+@derive(Copy, Eq, Default, grimoire.Data)
 pub struct Spot { pub layer: u32 = 0, pub x: i32 = 0, pub y: i32 = 0 }
 pub const LOW: i32 = -524_288
 pub const HIGH: i32 = 524_287
@@ -39,8 +39,10 @@ pub fn Grid.get(g: Grid, r: grimoire.Row) -> Option<Spot> {
     let t = g.cells[s.cell.to_u64()].who[s.at.to_u64()]
     .Some(Spot { layer: g.cells[s.cell.to_u64()].layer, x: t.x, y: t.y })
 }
+/// Whether a place is within reach of the grid.
+@inline pub fn in_world(s: Spot) -> bool { s.x >= LOW && s.x <= HIGH && s.y >= LOW && s.y <= HIGH }
 /// Puts an entity somewhere, or moves it there.
-pub fn Grid.put(mut g: Grid, r: grimoire.Row, to: Spot) requires to.x >= LOW && to.x <= HIGH && to.y >= LOW && to.y <= HIGH {
+pub fn Grid.put(mut g: Grid, r: grimoire.Row, to: Spot) requires in_world(to) {
     let key = key_of(to.layer, along(to.x), along(to.y))
     let t = There { row: r, x: to.x, y: to.y }
     if g.seats.has(r) {
@@ -131,4 +133,23 @@ impl grimoire.Store for Grid {
 impl grimoire.Rows for Grid {
     @inline fn words(g: Self) -> u64 { grimoire.Rows.words(g.seats) }
     @inline fn bits(g: Self, i: u64) -> u64 { grimoire.Rows.bits(g.seats, i) }
+}
+/// Saves the places alone. Which cells there are follows from them.
+impl grimoire.Save for Grid {
+    fn save(g: Self, name: str, mut to: grimoire.Snapshot) -> () {
+        let spots: grimoire.Paged<Spot> = Default.default()
+        let at = grimoire.Cursor.new()
+        while at.next(g) is .Some(r) { if g.get(r) is .Some(s) { spots.put(r, s) } }
+        grimoire.Save.save(spots, name, mut to)
+    }
+    fn load(mut g: Self, name: str, mut from: grimoire.Snapshot) -> () fails { grimoire.SaveError } {
+        let spots: grimoire.Paged<Spot> = Default.default()
+        grimoire.Save.load(mut spots, name, mut from)?
+        let at = grimoire.Cursor.new()
+        while at.next(spots) is .Some(r) {
+            let s = spots.get(r)
+            if !in_world(s) { fail grimoire.SaveError.Broken { name: name.clone() } }
+            g.put(r, s)
+        }
+    }
 }

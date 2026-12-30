@@ -16,7 +16,7 @@ pub fn Queue.clear<T>(mut s: Queue<T>) { s.before += s.items.len(); s.items.clea
 @inline pub fn Queue.all<T>(mut s: Queue<T>) -> [T] { s.items.slice_mut(0, s.items.len()) }
 
 /// How far somebody has read. Each reader gets every event once, also those sent while it reads.
-@derive(Copy, Default)
+@derive(Copy, Default, Data)
 pub struct Reader { priv at: u64 = 0 }
 @inline pub fn Reader.next<T: std.Storable>(mut c: Reader, s: Queue<T>) -> Option<view T> {
     if c.at < s.before { c.at = s.before }
@@ -30,4 +30,30 @@ impl<T> Store for Queue<T> {
     @inline fn clear_row(mut s: Self, _r: Row, mut _also: Vec<Row>) -> () {}
     @inline fn clear_word(mut s: Self, _i: u64, _dead: u64, mut _also: Vec<Row>) -> () {}
     fn count(s: Self) -> u64 { 0 }
+}
+impl<T: Default + Fields + std.Storable> Save for Queue<T> {
+    fn save(s: Self, name: str, mut to: Snapshot) -> () {
+        let out = std.buf.new<u8>()
+        bind.Pack.pack((s.before, s.items.len()), mut out)
+        snap_add(mut to, name, "queue", move out)
+        let c = columns_for<T>()
+        for v in s.items { columns_add(mut c, v) }
+        columns_done<T>(move c, name, mut to)
+    }
+    fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
+        let .Some(p) = snap_piece(mut from, name, "queue")? else { return }
+        let (before, len) = unpack_all<(u64, u64)>(from.pieces[p].bytes.view_of()) catch { std.Malformed { .. } => fail SaveError.Broken { name: name.clone() } }
+        let c = snap_reading<T>(mut from, name)?
+        // Every event takes some room in the file, unless there is nothing to an event but that it happened.
+        if before > MOST || len > std.u32.MAX.to_u64() || (len > 0 && c.at.is_empty() && Fields.count<T>() > 0) { fail SaveError.Broken { name: name.clone() } }
+        s.before = before
+        for _ in 0..len { s.items.push(read_next<T>(mut c, from)?) }
+        read_done(c, from)?
+    }
+}
+priv fn unpack_all<T: bind.Pack + std.Storable>(bytes: [u8]) -> T fails { std.Malformed } {
+    let r = reader_of(bytes)
+    let v = bind.Pack.unpack<T>(bytes, mut r)?
+    bind.finished(bytes, r)?
+    v
 }

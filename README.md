@@ -179,12 +179,48 @@ pub fn shout(w: Arena, from: grimoire.Row, mut heard: Vec<grimoire.Row>) {
 }
 ```
 
+## Saving, undo and comparing
+
+A snapshot is a whole world in one value. Derive `grimoire.Save` on the world and its groups, and `grimoire.Data` on the types in them. Then you can write it to a file, go back to it as often as you like, or compare two worlds by one number.
+
+```blood
+@derive(grimoire.Data, Default) pub struct House { pub rooms: u32 = 1, pub owner: grimoire.Entity = grimoire.NOBODY }
+
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct Town {
+    pub ents: grimoire.Entities
+    pub houses: grimoire.Paged<House>
+    pub day: grimoire.Res<u64>
+    /// Worked out again every step, so it isn't saved.
+    pub noise: grimoire.Unsaved<grimoire.Queue<u32>>
+}
+pub const VERSION: u64 = 2
+
+pub fn save(w: Town) -> Vec<u8> { grimoire.snapshot(w, VERSION).bytes() }
+
+pub fn load(bytes: [u8]) -> Town fails { grimoire.SaveError } {
+    let old = grimoire.Snapshot.open(bytes)?
+    if old.version < 2 {
+        let _ = old.rename("homes", "houses")
+        let _ = old.forget("weather")
+    }
+    old.load<Town>()?
+}
+
+pub fn same(a: Town, b: Town) -> bool { grimoire.digest(a) == grimoire.digest(b) }
+```
+
+Snapshots go by the names of stores and fields. A new store or field starts with its default, and changing `Paged` to `Packed` needs nothing. When a store or field is gone, or its type has changed, `load` fails and names it, so nothing is lost in silence. `rename`, `forget` and `fill` deal with those.
+
+A loaded world goes on exactly as the original would have, and a snapshot has the same bytes on every machine. Damaged and forged files are refused.
+
 ## Working on it
 
 ```sh
-blood test                            # tests, for both packages and the storm
+blood test                            # tests, for both packages and both games
 blood run --release bench.main        # against tables, and the cost of everything else
 blood run --release storm.main        # the bullet storm
+blood run --release tactics.main      # battles with undo, in two worlds that must stay the same
 ```
 
 ## Licence

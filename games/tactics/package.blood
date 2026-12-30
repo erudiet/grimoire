@@ -1,0 +1,6 @@
+/// A turn-based battle: few entities, no clock, and undo through snapshots.
+Package {
+    name: "tactics"
+    entry: "tactics.main"
+    deps: [Dep { name: "grimoire" }, Dep { name: "grimoire_grid" }]
+}

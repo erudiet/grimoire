@@ -1,0 +1,215 @@
+// Saves that outlive the game that wrote them, and two worlds that must never drift apart.
+namespace grimoire.tests.saves
+
+@derive(grimoire.Data) pub enum Mood { Calm, Angry { at: grimoire.Entity, much: u32 }, Lost(str) }
+@derive(grimoire.Data, Default)
+pub struct Body { pub hp: u32 = 0, pub speed: f32 = 0.0, pub mood: Mood = .Calm, pub bag: Vec<(u32, Option<str>)> = [] }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct Group { pub body: grimoire.Packed<Body>, pub far: grimoire.Paged<i64> }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct World {
+    pub ents: grimoire.Entities
+    pub group: Group
+    pub asleep: grimoire.Tag
+    pub ends: grimoire.Timer
+    pub hates: grimoire.Links<(), grimoire.Loose>
+    pub part_of: grimoire.Links<u32, grimoire.Bound>
+    pub score: grimoire.Tracked<i32>
+    pub names: grimoire.Index<u64>
+    pub news: grimoire.Queue<grimoire.Entity>
+    pub read: grimoire.Res<grimoire.Reader>
+    pub step: grimoire.Res<u64>
+    pub scratch: grimoire.Unsaved<grimoire.Queue<grimoire.Row>>
+}
+
+/// Somebody alive, if anybody is.
+priv fn any(w: World, mut rng: std.rand.Rng) -> Option<grimoire.Row> {
+    let n = grimoire.Store.count(w.ents)
+    if n == 0 { return .None }
+    let left = rng.below(n)
+    let at = grimoire.Cursor.new()
+    while at.next(w.ents) is .Some(r) { if left == 0 { return .Some(r) }; left -= 1 }
+    .None
+}
+/// One thing happens to a world. What it is depends only on the world and its step.
+pub fn World.live(mut w: World) {
+    w.step.it += 1
+    let rng = grimoire.chance(5, grimoire.NOBODY, w.step.it, 0)
+    let what = rng.below(16)
+    if what < 4 || grimoire.Store.count(w.ents) < 3 {
+        let r = w.ents.spawn()
+        w.group.body.put(r, Body { hp: rng.below(100).to_u32(), speed: rng.unit_f32() })
+        let _ = w.names.put(r, w.step.it)
+        w.news.send(w.ents.id(r))
+        return
+    }
+    let (.Some(a), .Some(b)) = (any(w, mut rng), any(w, mut rng)) else { return }
+    let e = w.ents.id(b)
+    if what == 4 { let _ = w.group.body.edit(a) { mut x => x.mood = .Angry { at: e, much: x.hp }; x.hp += 1 } }
+    else if what == 5 { let _ = w.group.body.edit(a) { mut x => x.bag.push((x.hp, .Some("thing ${x.hp}"))); x.mood = .Lost("way") } }
+    else if what == 6 { w.group.far.put(a, -(rng.below(1 << 40).to_i64())) }
+    else if what == 7 { let _ = w.asleep.put(a); let _ = w.names.drop(b) }
+    else if what == 8 { w.ends.put(a, w.step.it + rng.below(40)) }
+    else if what == 9 { w.hates.put(a, b, ()); w.hates.put(b, a, ()) }
+    else if what == 10 { w.part_of.set(a, b, w.step.it.to_u32()) }
+    else if what == 11 { w.score.put(a, rng.below(9).to_i32() - 4) }
+    else if what == 12 { let _ = w.score.drop(a); let _ = w.hates.drop(a, b) }
+    else if what == 13 { while w.read.it.next(w.news) is .Some(n) { w.step.it += n.bits() & 1 }; if rng.below(3) == 0 { w.news.clear() } }
+    else if grimoire.Store.count(w.ents) > 40 { grimoire.despawn(mut w, a) }
+    let at = grimoire.Cursor.new()
+    while at.next_due(mut w.ends, w.step.it) is .Some(r) { let _ = w.asleep.drop(r); w.scratch.it.send(r); w.step.it += w.hates.count_to(r) & 1 }
+}
+pub fn World.again(w: World) -> World fails { grimoire.SaveError } {
+    let s = grimoire.Snapshot.open(grimoire.snapshot(w, 1).bytes())?
+    s.load<World>()?
+}
+/// Lives `steps` steps twice, once in a world that keeps being saved and loaded.
+pub fn twins(steps: u64, mut last: u64) -> bool {
+    let a: World = Default.default()
+    let b: World = Default.default()
+    for i in 0..steps {
+        a.live()
+        b.live()
+        if i % 97 == 0 { b = b.again() catch { _ => return false } }
+        last = grimoire.digest(a)
+        if last != grimoire.digest(b) { return false }
+    }
+    grimoire.Store.count(a.ents) > 30 && grimoire.Store.count(a.part_of) > 0
+}
+test "a restored world goes on exactly as the original does" {
+    let last: u64 = 0
+    assert twins(600, mut last)
+}
+
+// The same game, a few versions later.
+@derive(grimoire.Data, Default) pub struct NewBody { pub mood: Mood = .Calm, pub health: u32 = 0, pub speed: f32 = 0.0, pub armour: u32 = 7, pub bag: Vec<(u32, Option<str>)> = [] }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct NewGroup { pub body: grimoire.Paged<NewBody>, pub far: grimoire.Tracked<i64>, pub fresh: grimoire.Paged<u32> }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct NewWorld {
+    pub ents: grimoire.Entities
+    pub fight: NewGroup
+    pub asleep: grimoire.Tag
+    pub score: grimoire.Paged<f32>
+    pub part_of: grimoire.Links<u32, grimoire.Loose>
+}
+priv fn old_world() -> World {
+    let w: World = Default.default()
+    let (a, b) = (w.ents.spawn(), w.ents.spawn())
+    w.group.body.put(a, Body { hp: 12, speed: 1.5, mood: .Angry { at: w.ents.id(b), much: 3 }, bag: [(1, .None)] })
+    w.group.far.put(b, -9)
+    let _ = w.asleep.put(b)
+    w.score.put(b, 1)
+    let _ = w.score.drop(b)
+    w.score.put(a, 5)
+    w.part_of.put(a, b, 8)
+    w
+}
+test "an old save loads in a newer game" {
+    let ok = try {
+        let old = grimoire.Snapshot.open(grimoire.snapshot(old_world(), 1).bytes())?
+        assert old.rename("group", "fight") && old.rename("fight.body.hp", "fight.body.health") && !old.rename("nobody", "x")
+        // Names that only begin alike are left alone.
+        assert !old.forget("sc") && !old.forget("part")
+        for gone in ["ends", "hates", "names", "news", "read", "step"] { assert old.forget(gone) }
+        // What it knew about changes goes along with the name.
+        assert old.rename("score", "points")
+        let was: grimoire.Tracked<i32> = Default.default()
+        assert old.fill(mut was, "points")? && !old.fill(mut was, "points")?
+        assert was.now() == 3 && was.changed(0, 2) == 1 && was.lost(0, 0) == 2
+        let w = old.load<NewWorld>()?
+        let at = grimoire.Cursor.new()
+        while at.next(was) is .Some(r) { w.score.put(r, was.get(r).to_f32()) }
+        let to = grimoire.Cursor.new()
+        let (.Some(a), .Some(b)) = (to.next(w.ents), to.next(w.ents)) else { return }
+        let x = w.fight.body.at(a)
+        assert x.health == 12 && x.speed == 1.5 && x.armour == 7 && x.bag == [(1, .None)]
+        assert x.mood is .Angry { much: 3, .. } && w.score.at(a) == 5.0 && w.fight.far.at(b) == -9
+        assert w.fight.far.changed(0, 0) == 2 && w.asleep.has(b) && w.part_of.has(a, b) && !w.fight.fresh.has(a)
+        true
+    } catch { e => dbg("$e") == "" }
+    assert ok
+}
+priv fn why<W: Default + grimoire.Save + std.Storable>(mut s: grimoire.Snapshot) -> str {
+    try { let _w = s.load<W>()?; "none" } catch { e => "$e" }
+}
+test "what doesn't fit is named, and never dropped in silence" {
+    let s = grimoire.snapshot(old_world(), 1)
+    assert why<World>(mut s) == "none" && why<World>(mut s) == "none"
+    assert why<NewWorld>(mut s).contains("Changed") && why<NewWorld>(mut s).contains("score.it")
+    let _ = s.forget("score")
+    assert why<NewWorld>(mut s).contains("Unknown") && why<NewWorld>(mut s).contains("group")
+    // Somebody who doesn't exist has a body.
+    let _ = s.forget("ents")
+    assert why<World>(mut s).contains("Broken") && why<World>(mut s).contains("group.body")
+    let lone: World = Default.default()
+    let _ = lone.ents.spawn()
+    let two = old_world()
+    let t = grimoire.snapshot(two, 1)
+    let _ = t.forget("ents")
+    grimoire.Save.save(lone.ents, "ents", mut t)
+    assert why<World>(mut t).contains("Broken")
+}
+/// Why these bytes don't open, if they don't.
+priv fn refusal(bytes: [u8]) -> Option<grimoire.SaveError> { try { let _s = grimoire.Snapshot.open(bytes)?; .None } catch { e => .Some(e) } }
+test "damaged bytes are refused" {
+    let good = grimoire.snapshot(old_world(), 1).bytes()
+    for i in 0..good.len() {
+        let bad = good.clone()
+        bad[i] ^= 4
+        let short = good[0..i]
+        assert refusal(bad) == .Some(if i < 4 { .NotASave } else if i == 4 { .TooNew } else { .Damaged })
+        assert refusal(short) == .Some(if i < 4 { .NotASave } else { .Damaged })
+    }
+}
+/// Bytes with a checksum that fits, whatever is in them.
+priv fn seal(mut bytes: Vec<u8>) {
+    let h = std.hash.xxh64(bytes[13..bytes.len()], 0)
+    for k in 0..8u64 { bytes[5 + k] = ((h >> (k * 8)) & 255).to_u8() }
+}
+test "a forged save is refused, or is a sound world" (seed: u64, mut t: std.Tape) {
+    let w: World = Default.default()
+    w.step.it = seed & 0xffff
+    for _ in 0..t.pick(120) { w.live() }
+    let bytes = grimoire.snapshot(w, 1).bytes()
+    let untouched = bytes.clone()
+    seal(mut untouched)
+    assert untouched == bytes
+    for _ in 0..10 {
+        let bad = bytes.clone()
+        for _ in 0..1 + t.pick(3) {
+            let i = 13 + t.pick(bad.len() - 13)
+            if t.pick(2) == 0 { bad[i] = t.pick(256).to_u8() } else { bad[i] ^= (1u64 << t.pick(8)).to_u8() }
+        }
+        seal(mut bad)
+        let got: Option<World> = try { let s = grimoire.Snapshot.open(bad)?; .Some(s.load<World>()?) } catch { _ => .None }
+        if got is .Some(x) {
+            let y = x.again() catch { _ => { assert false; return } }
+            assert grimoire.digest(x) == grimoire.digest(y)
+            // Counters may be anything now, so only what can't depend on them.
+            let at = grimoire.Cursor.new()
+            while at.next(x.ents) is .Some(r) { grimoire.despawn(mut x, r) }
+            assert grimoire.Store.count(x) == grimoire.Store.count(x.news)
+        }
+    }
+}
+test "a save made with 0.3.0 still loads, and is still written the same" {
+    // When this fails, the format has changed: give it a new number, and keep reading this one.
+    let old: Vec<u8> = []
+    for line in [
+        "4752494d01944739c4c4e71665011704656e747308656e7469746965730503010101000a67726f75702e626f647904726f7773080100000000000000",
+        "0d67726f75702e626f64792e687003753332010c1067726f75702e626f64792e737065656403663332040000c03f0f67726f75702e626f64792e6d6f",
+        "6f642e3c43616c6d2829416e67727928617420656e746974792c6d756368207533322c294c6f73742830207374722c293e04010101030e67726f7570",
+        "2e626f64792e6261670c5b28753332203f737472295d030101000967726f75702e66617204726f77730802000000000000000c67726f75702e666172",
+        "2e69740369363401110661736c65657004726f777308020000000000000004656e647304726f77730007656e64732e69740375363400056861746573",
+        "056c696e6b73010007706172745f6f66056c696e6b7304010001000a706172745f6f662e69740375333201080573636f726504726f77730801000000",
+        "000000000873636f72652e697403693332010a0b73636f7265236d61726b73056d61726b73050300000101056e616d657304726f7773080400000000",
+        "000000086e616d65732e697403753634014d046e657773057175657565020000076e6577732e697406656e746974790007726561642e617403753634",
+        "010007737465702e6974037536340100",
+    ] { let _ = old.push_hex_decoded(line) catch { std.Malformed { .. } => 0 } }
+    let w = old_world()
+    assert w.names.put(w.ents.spawn(), 77)
+    assert grimoire.snapshot(w, 1).bytes() == old
+    let back = (try { let s = grimoire.Snapshot.open(old)?; s.load<World>()? } catch { _ => { assert false; return } })
+    assert grimoire.digest(back) == grimoire.digest(w)
+}
