@@ -2,6 +2,7 @@
 namespace grimoire
 
 /// A handle you can keep. After despawn, `find` returns `.None` even if another entity takes the row.
+/// After you load a world or undo a step, let go of handles from later than that: another entity may get the same one.
 @derive(Copy, Eq, Ord, Hash, Default, bind.Pack)
 pub struct Entity { priv slot: u32 = 0, priv age: u32 = 0 }
 
@@ -53,6 +54,7 @@ impl Store for Entities {
         if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { s.live.count() }
+    @inline fn reach(s: Self) -> u64 { 1 }
 }
 impl Rows for Entities {
     @inline fn words(s: Self) -> u64 { Rows.words(s.live) }

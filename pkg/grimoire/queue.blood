@@ -21,7 +21,7 @@ pub fn Queue.clear<T>(mut s: Queue<T>) { s.before += s.items.len(); s.items.clea
 /// Tracks one reader's place in a queue. Each call to `next` can pick up events sent since the last call.
 /// A reader goes with one queue. Save both or neither, and after you load a world or undo a step, start again with
 /// a new reader if you kept it outside the world.
-@derive(Copy, Default, Data)
+@derive(Default, Data)
 pub struct Reader { priv at: u64 = 0 }
 @inline pub fn Reader.next<T: std.Storable>(mut c: Reader, s: Queue<T>) -> Option<view T> {
     // Past the end, it was reading another queue, or this one before the world was loaded.

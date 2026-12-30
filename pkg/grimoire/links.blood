@@ -166,6 +166,11 @@ pub fn Links.drop_to<T: Default + std.Storable, R>(mut s: Links<T, R>, to: Row) 
     let i = ends_of(s.outs, from).first
     while i != NONE { let k = i.to_u64(); let e = s.edges[k]; i = e.out_after; edit_link(mut s.values, k, e.to, f) }
 }
+/// Goes over the links others have to an entity and changes their values.
+@inline(always) pub fn Links.edit_to<T: std.Storable, R>(mut s: Links<T, R>, to: Row, f: (Row, mut T) -> () from {}) {
+    let i = ends_of(s.ins, to).first
+    while i != NONE { let k = i.to_u64(); let e = s.edges[k]; i = e.in_after; edit_link(mut s.values, k, e.from, f) }
+}
 @inline(always) priv fn edit_link<T: std.Storable>(mut xs: [T], i: u64, to: Row, f: (Row, mut T) -> () from {}) { f(to, mut xs[i]) }
 
 impl<T, R> Default for Links<T, R> { fn default() -> Self { Links<T, R> {} } }

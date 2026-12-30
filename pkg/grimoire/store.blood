@@ -2,7 +2,7 @@
 namespace grimoire
 
 /// Something that holds rows. Derive it on a struct of stores to make a world, or a group that sits inside one.
-@deriver(grimoire.derive_store, uses: [grimoire.each_clear, grimoire.each_clear_word, grimoire.each_count])
+@deriver(grimoire.derive_store, uses: [grimoire.each_clear, grimoire.each_clear_word, grimoire.each_count, grimoire.each_reach])
 pub trait Store {
     /// Removes this row if present. A despawn can reach a store even if the entity has no entry in it.
     /// Append any rows that must despawn with it to `also`.
@@ -11,6 +11,8 @@ pub trait Store {
     fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () { clear_each(mut s, i, dead, mut also) }
     /// Number of entries. A group sums its stores' counts, so the same row can count more than once.
     fn count(s: Self) -> u64
+    /// 1 for `Entities` itself, 2 for a struct with it inside, and 0 for the rest. `despawn` wants a 2.
+    fn reach(s: Self) -> u64 { 0 }
 }
 /// Calls `clear_row` for each set bit in `dead`, up to 64 rows.
 pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Vec<Row>) {
@@ -23,9 +25,23 @@ pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Ve
 @inline pub fn each_clear<S: Store>(mut s: S, r: Row, mut also: Vec<Row>) { Store.clear_row(mut s, r, mut also) }
 @inline pub fn each_clear_word<S: Store>(mut s: S, i: u64, dead: u64, mut also: Vec<Row>) { Store.clear_word(mut s, i, dead, mut also) }
 @inline pub fn each_count<S: Store>(s: S) -> u64 { Store.count(s) }
+@inline pub fn each_reach<S: Store>(s: S) -> u64 { if Store.reach(s) > 0 { 2 } else { 0 } }
+/// Traps when a despawn gets a single store or a group, because the rest of the world would keep its values.
+@inline priv fn whole_world(reach: u64) requires reach == 2 {}
 
-/// Removes the entity from every store in `w` and despawns any entities bound to it.
+/// Takes everything out of a store of any kind. For a `Tracked`, everybody has lost their value. For `Links`, every
+/// link goes and everybody lives on, whatever the rule.
+pub fn clear<S: Rows + Store>(mut s: S) {
+    // On their own, entities would leave their values behind.
+    no_entities(Store.reach(s))
+    let also: Vec<Row> = []
+    for i in 0..Rows.words(s) { Store.clear_word(mut s, i, std.u64.MAX, mut also) }
+}
+@inline priv fn no_entities(reach: u64) requires reach == 0 {}
+
+/// Removes the entity from every store in `w` and despawns any entities bound to it. Give it the whole world.
 @inline pub fn despawn<W: Store>(mut w: W, r: Row) {
+    whole_world(Store.reach(w))
     let also: Vec<Row> = []
     Store.clear_row(mut w, r, mut also)
     if !also.is_empty() { end_also(mut w, mut also) }
@@ -40,6 +56,7 @@ pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Ve
 /// Despawns the entities in `dead` and any entities bound to them. Stores can clear up to 64 rows at once.
 /// The mask keeps its bits. Clear it before you reuse it.
 pub fn despawn_all<W: Store>(mut w: W, dead: Mask) {
+    whole_world(Store.reach(w))
     let also: Vec<Row> = []
     for i in 0..dead.words.len() {
         let d = dead.words[i]
@@ -57,6 +74,7 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
         let clear = std.meta.declared_use(s, "grimoire.each_clear")?
         let clear_word = std.meta.declared_use(s, "grimoire.each_clear_word")?
         let count = std.meta.declared_use(s, "grimoire.each_count")?
+        let reach = std.meta.declared_use(s, "grimoire.each_reach")?
         let w = std.meta.param(mut b, 0u32)
         let one = std.meta.param(mut b, 1u32)
         let two = std.meta.param(mut b, 2u32)
@@ -64,11 +82,13 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
         let rows: Vec<std.meta.Expr> = []
         let words: Vec<std.meta.Expr> = []
         let sum = std.meta.u64_lit(mut b, 0)
+        let far = std.meta.u64_lit(mut b, 0)
         for f in s.fields() {
             let part = std.meta.field_expr(mut b, w, f.name)
             rows.push(quote { $clear(mut $part, $one, mut $two) })
             words.push(quote { $clear_word(mut $part, $one, $two, mut $three) })
             sum = quote { $sum + $count($part) }
+            far = quote { $far | $reach($part) }
         }
         let by_row = std.meta.block_stmts(mut b, rows)
         let by_word = std.meta.block_stmts(mut b, words)
@@ -76,6 +96,7 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
             std.meta.ImplFn { name: "clear_row", overflow: .Default, body: by_row },
             std.meta.ImplFn { name: "clear_word", overflow: .Default, body: by_word },
             std.meta.ImplFn { name: "count", overflow: .Default, body: sum },
+            std.meta.ImplFn { name: "reach", overflow: .Default, body: far },
         ])
     } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
 }

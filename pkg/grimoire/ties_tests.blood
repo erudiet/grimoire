@@ -293,6 +293,28 @@ test "a circle of bound entities ends together, once each" {
     assert x != y && y != z && x != z
 }
 
+test "a store can be emptied, whatever kind it is" {
+    let w: World = Default.default()
+    let (a, b) = (w.ents.spawn(), w.ents.spawn())
+    let m: grimoire.Mask = Default.default()
+    let _ = m.add(a)
+    assert !m.is_empty()
+    let (tag, num, big, hp): (grimoire.Tag, grimoire.Paged<u32>, grimoire.Packed<str>, grimoire.Tracked<u32>) = (Default.default(), Default.default(), Default.default(), Default.default())
+    let (key, wait, tie): (grimoire.Index<u32>, grimoire.Timer, grimoire.Links<u32, grimoire.Bound>) = (Default.default(), Default.default(), Default.default())
+    let _ = tag.put(a)
+    num.put(b, 1); big.put(a, "x"); hp.put(b, 3); assert key.put(a, 4); wait.put(b, 5)
+    tie.put(a, b, 6); tie.put(b, a, 7); tie.put(b, b, 8)
+    tie.edit_to(b) { from, mut v => v += if from == a { 10 } else { 20 } }
+    assert tie.get_view(a, b) == .Some(16) && tie.get_view(b, b) == .Some(28) && tie.get_view(b, a) == .Some(7)
+    let seen = hp.now()
+    grimoire.clear(mut tag); grimoire.clear(mut num); grimoire.clear(mut big); grimoire.clear(mut hp)
+    grimoire.clear(mut key); grimoire.clear(mut wait); grimoire.clear(mut tie)
+    assert !tag.has(a) && !num.has(b) && !big.has(a) && key.find(4).is_none() && !wait.has(b) && hp.lost(0, seen) == 2
+    assert grimoire.Store.count(tie) == 0 && tie.count_from(b) == 0 && tie.count_to(b) == 0 && tie.targets().is_empty()
+    let _ = tag.put(b)
+    tag.clear()
+    assert !tag.has(b)
+}
 test "each reader gets every event once, unless it was too late" {
     let q: grimoire.Queue<str> = Default.default()
     let (a, b): (grimoire.Reader, grimoire.Reader) = (Default.default(), Default.default())

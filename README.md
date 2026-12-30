@@ -122,7 +122,8 @@ Start with `Paged` for values and `Tag` for yes or no.
 
 The `each` and `scan` functions go over `Paged` stores. Every other store in the table
 that belongs to entities can be used in a filter or with a `Cursor`. For a `Tracked`
-store, `rows()` gives you the values as a `Paged` store to read.
+store, `rows()` gives you the values as a `Paged` store to read. `grimoire.clear` empties
+a store of any kind.
 
 ## Write a system
 
@@ -147,7 +148,8 @@ for "and", `|` for "or" and `& ~` for "without".
 When a wolf dies, leave a gravestone where it fell. That means removing one
 entity and creating another. The `each` functions borrow their stores for the
 whole loop. A `Cursor` releases them between calls, so you can change the world
-inside the loop.
+inside the loop. Give `despawn` the whole world, so that no store keeps anything of the
+entity.
 
 ```blood
 pub fn bury(mut w: World) {
@@ -279,9 +281,6 @@ pub fn news(w: Arena, seen: u64, mut out: Vec<(grimoire.Entity, u32)>) -> u64 {
 }
 ```
 
-The numbers go back when you load a world or undo a step. Set `seen` to 0 after that,
-so the reader gets everything again.
-
 `lost` finds rows where a value was removed and hasn't been replaced. Keep the
 `Entity` alongside each health bar so you know whose bar to remove if a row gets reused.
 
@@ -306,9 +305,8 @@ Take a snapshot before a player gives an order. To undo the order, load the
 snapshot. You can load it again to try a different move, or write its bytes to a file.
 
 Derive `grimoire.Save` on your world and its groups of stores. Derive `grimoire.Data`
-on your own component types. They can hold numbers, text, entities, options, lists, maps
-and other types with `Data`, but no fixed arrays yet. Wrap anything you rebuild each step
-in `Unsaved`.
+on your own component types. They can hold numbers, text, entities, options, lists, maps,
+short arrays and other types with `Data`. Wrap anything you rebuild each step in `Unsaved`.
 
 ```blood
 @derive(grimoire.Data, Default) pub struct House { pub rooms: u32 = 1, pub owner: grimoire.Entity = grimoire.NOBODY }
@@ -337,8 +335,9 @@ pub fn load(bytes: [u8]) -> Town fails { grimoire.SaveError } {
 pub fn same(a: Town, b: Town) -> bool { grimoire.digest(a) == grimoire.digest(b) }
 ```
 
-Snapshots match stores and component fields by name. New ones start with their
-defaults. You can switch between `Paged` and `Packed` without converting old saves.
+Snapshots match stores and the fields of your components by name. New ones start with
+their defaults. If a type inside one of those fields changes, the whole field counts as
+changed. You can switch between `Paged`, `Packed` and `Tracked` without converting old saves.
 
 If a name disappears or a type changes, `load` reports which one. Before loading,
 use `rename` for a new name or `forget` to discard old data. To change a type, use
@@ -352,9 +351,8 @@ The error names the store.
 component rows belong to live entities. Use `digest` to compare saved state, as
 the [turn-based battle](games/tactics/) does after each order.
 
-A `Map` or `Set` in a component comes back sorted by key. If its order affects your
-game, sort the keys before you go over them. Otherwise a loaded world can play out
-differently from the one you saved.
+After you load a world or undo a step, start over with anything you kept outside it.
+Let go of an `Entity` or `Reader` from later than the snapshot, and set `seen` to 0.
 
 ## Threads
 
@@ -425,14 +423,14 @@ total number of entities in the world.
 
 We measured on one thread of an M4 Pro against a [small table store](bench/tables.blood)
 built for this comparison. It is simpler than a full engine, and doesn't check whether
-a handle is stale as Grimoire does. Each time is the best of several rounds. The
-surrounding code affects how Blood inlines a loop. Adding velocity when all match has
-taken up to 1.1 ns in our programs. [Run the benchmark](#example-games) and measure your own game.
+a handle is stale as Grimoire does. Each time is the best of several rounds. The rest
+of a program affects how Blood inlines a loop, and can make the same pass up to three
+times slower. Adding velocity when all match has taken up to 1.1 ns in our programs. [Run the benchmark](#example-games) and measure your own game.
 
 In the [bullet storm](games/storm/), about 92,000 entities are alive at once.
 Each step, 1,000 bullets spawn and about as many disappear. The median step took
 0.52 ms on one thread and 0.28 ms on four. A save was 2 MB. The best times were
-1.3 ms to save and 2.9 ms to load.
+1.3 ms to save and 3.1 ms to load.
 
 ## Is it for your game?
 

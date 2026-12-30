@@ -140,3 +140,17 @@ test "a slot that was used as often as can be counted is never used again" {
     let next = e.spawn()
     assert next != r && e.find(first).is_none() && e.find(last).is_none() && e.find(e.id(next)) == .Some(next)
 }
+
+test "a map or set with one key twice is refused" {
+    let r = bind.reader([2, 5, 1, 5, 2])?
+    let map = try { let _m = Bytes.unpack<Map<u32, u32>>([2, 5, 1, 5, 2], mut r)?; false } catch { std.Malformed { .. } => true }
+    let q = bind.reader([2, 5, 5])?
+    let set = try { let _s = Bytes.unpack<Set<u32>>([2, 5, 5], mut q)?; false } catch { std.Malformed { .. } => true }
+    assert map && set
+}
+test "values are written as Blood itself writes them" {
+    let v: Vec<(u32, Option<str>)> = [(1, .None), (300, .Some("x"))]
+    let mine = std.buf.new<u8>()
+    Bytes.pack(v, mut mine)
+    assert mine.view_of() == packed(v).view_of()
+}

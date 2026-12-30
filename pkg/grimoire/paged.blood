@@ -71,6 +71,8 @@ impl<T: Default + Fields + std.Storable> Save for Paged<T> {
     }
     fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
         let .Some(rows) = snap_rows(mut from, name)? else { return }
+        // If it was a `Tracked`, its write numbers have no use here.
+        let _ = snap_piece(mut from, "$name#marks", "marks")?
         let c = snap_reading<T>(mut from, name)?
         let at = Cursor.new()
         while at.next(rows) is .Some(r) { s.put(r, read_next<T>(mut c, from)?) }

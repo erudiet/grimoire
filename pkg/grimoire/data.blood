@@ -2,16 +2,15 @@
 namespace grimoire
 
 /// Derive this on every type that a saved world holds, and `Default` too if it is a component itself.
-/// It stands for `bind.Pack`, which turns a value into bytes, and `Fields`.
+/// It stands for `Bytes`, which turns a value into bytes, and `Fields`.
 ///
-/// It can hold numbers of up to 64 bits, `bool`, `str`, `Entity`, `Option`, `Vec`, `Map`, `Set`, tuples of two or
-/// three, and other types that derive `Data`. Blood can't write fixed arrays or longer tuples as bytes yet. A type
-/// parameter needs `Default + bind.Pack + grimoire.Fields + std.Storable`.
+/// It can hold numbers of up to 64 bits, `bool`, `str`, `Entity`, `Option`, `Vec`, `Map`, `Set`, tuples of two to four,
+/// fixed arrays of 2, 3, 4, 8, 9 or 16, and other types that derive `Data`. A type parameter needs
+/// `Default + grimoire.Bytes + grimoire.Fields + std.Storable`.
 ///
-/// A `Map` or `Set` comes back sorted by key. If its order decides anything in the game, go over it sorted, or a
-/// loaded world can go another way than the one that was saved. A value may be nested 200 deep, where each type
-/// and each `Vec` in it counts for one. `snapshot` fails for anything deeper.
-@deriver(expand_derives: [bind.Pack, grimoire.Fields])
+/// A value may be nested 200 deep, where each type and each `Vec` in it counts for one. `snapshot` fails for
+/// anything deeper.
+@deriver(expand_derives: [grimoire.Bytes, grimoire.Fields])
 pub trait Data {}
 
 /// Describes the structure of a saved type. Renaming the type leaves its shape unchanged.
@@ -42,8 +41,8 @@ pub trait Fields {
     fn pack_field(v: Self, k: u64, mut out: buf<u8>) -> ()
     fn unpack_field(mut v: Self, k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed }
 }
-@inline pub fn pack_part<T: bind.Pack>(v: T, mut out: buf<u8>) { bind.Pack.pack(v, mut out) }
-@inline pub fn unpack_part<T: bind.Pack>(mut v: T, bytes: [u8], mut r: bind.Reader) fails { std.Malformed } { v = bind.Pack.unpack<T>(bytes, mut r)? }
+@inline pub fn pack_part<T: Bytes>(v: T, mut out: buf<u8>) { Bytes.pack(v, mut out) }
+@inline pub fn unpack_part<T: Bytes>(mut v: T, bytes: [u8], mut r: bind.Reader) fails { std.Malformed } { v = Bytes.unpack<T>(bytes, mut r)? }
 
 /// Nothing to save.
 impl Fields for () {
@@ -59,154 +58,210 @@ impl Fields for bool {
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for u8 {
     fn shape(mut s: Shape) -> () { s.say("u8") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for u16 {
     fn shape(mut s: Shape) -> () { s.say("u16") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for u32 {
     fn shape(mut s: Shape) -> () { s.say("u32") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for u64 {
     fn shape(mut s: Shape) -> () { s.say("u64") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for i8 {
     fn shape(mut s: Shape) -> () { s.say("i8") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for i16 {
     fn shape(mut s: Shape) -> () { s.say("i16") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for i32 {
     fn shape(mut s: Shape) -> () { s.say("i32") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for i64 {
     fn shape(mut s: Shape) -> () { s.say("i64") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for f32 {
     fn shape(mut s: Shape) -> () { s.say("f32") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for f64 {
     fn shape(mut s: Shape) -> () { s.say("f64") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for str {
     fn shape(mut s: Shape) -> () { s.say("str") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 impl Fields for Entity {
     fn shape(mut s: Shape) -> () { s.say("entity") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
-impl<T: Fields + bind.Pack + std.Storable> Fields for Option<T> {
+impl<T: Fields + Bytes + std.Storable> Fields for Option<T> {
     fn shape(mut s: Shape) -> () { s.say("?"); Fields.shape<T>(mut s) }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
-impl<T: Fields + bind.Pack + std.Storable> Fields for Vec<T> {
+impl<T: Fields + Bytes + std.Storable> Fields for Vec<T> {
     fn shape(mut s: Shape) -> () { s.say("["); Fields.shape<T>(mut s); s.say("]") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
-impl<K: Eq + Hash + Ord + Fields + bind.Pack + std.Storable, V: Fields + bind.Pack + std.Storable> Fields for Map<K, V> {
+impl<K: Eq + Hash + Fields + Bytes + std.Storable, V: Fields + Bytes + std.Storable> Fields for Map<K, V> {
     fn shape(mut s: Shape) -> () { s.say("[:"); Fields.shape<K>(mut s); s.say(" "); Fields.shape<V>(mut s); s.say("]") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
-impl<T: Eq + Hash + Ord + Fields + bind.Pack + std.Storable> Fields for Set<T> {
+impl<T: Eq + Hash + Fields + Bytes + std.Storable> Fields for Set<T> {
     fn shape(mut s: Shape) -> () { s.say("[="); Fields.shape<T>(mut s); s.say("]") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
-impl<A: Fields + bind.Pack + std.Storable, B: Fields + bind.Pack + std.Storable> Fields for (A, B) {
+impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable> Fields for (A, B) {
     fn shape(mut s: Shape) -> () { s.say("("); Fields.shape<A>(mut s); s.say(" "); Fields.shape<B>(mut s); s.say(")") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
-impl<A: Fields + bind.Pack + std.Storable, B: Fields + bind.Pack + std.Storable, C: Fields + bind.Pack + std.Storable> Fields for (A, B, C) {
+impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable, C: Fields + Bytes + std.Storable> Fields for (A, B, C) {
     fn shape(mut s: Shape) -> () { s.say("("); Fields.shape<A>(mut s); s.say(" "); Fields.shape<B>(mut s); s.say(" "); Fields.shape<C>(mut s); s.say(")") }
     fn count() -> u64 { 1 }
     fn name(_k: u64) -> str { "it" }
     fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { bind.Pack.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = bind.Pack.unpack<Self>(bytes, mut r)? }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
 }
 
+impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable, C: Fields + Bytes + std.Storable, D: Fields + Bytes + std.Storable> Fields for (A, B, C, D) {
+    fn shape(mut s: Shape) -> () { s.say("("); Fields.shape<A>(mut s); s.say(" "); Fields.shape<B>(mut s); s.say(" "); Fields.shape<C>(mut s); s.say(" "); Fields.shape<D>(mut s); s.say(")") }
+    fn count() -> u64 { 1 }
+    fn name(_k: u64) -> str { "it" }
+    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
+}
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 2] {
+    fn shape(mut s: Shape) -> () { s.say("[2 "); Fields.shape<T>(mut s); s.say("]") }
+    fn count() -> u64 { 1 }
+    fn name(_k: u64) -> str { "it" }
+    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
+}
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 3] {
+    fn shape(mut s: Shape) -> () { s.say("[3 "); Fields.shape<T>(mut s); s.say("]") }
+    fn count() -> u64 { 1 }
+    fn name(_k: u64) -> str { "it" }
+    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
+}
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 4] {
+    fn shape(mut s: Shape) -> () { s.say("[4 "); Fields.shape<T>(mut s); s.say("]") }
+    fn count() -> u64 { 1 }
+    fn name(_k: u64) -> str { "it" }
+    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
+}
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 8] {
+    fn shape(mut s: Shape) -> () { s.say("[8 "); Fields.shape<T>(mut s); s.say("]") }
+    fn count() -> u64 { 1 }
+    fn name(_k: u64) -> str { "it" }
+    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
+}
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 9] {
+    fn shape(mut s: Shape) -> () { s.say("[9 "); Fields.shape<T>(mut s); s.say("]") }
+    fn count() -> u64 { 1 }
+    fn name(_k: u64) -> str { "it" }
+    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
+}
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 16] {
+    fn shape(mut s: Shape) -> () { s.say("[16 "); Fields.shape<T>(mut s); s.say("]") }
+    fn count() -> u64 { 1 }
+    fn name(_k: u64) -> str { "it" }
+    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
+    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
+    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
+}
 @budget(max_steps: 4000000)
 pub fn grimoire.derive_fields(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {

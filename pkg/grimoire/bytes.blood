@@ -1,0 +1,207 @@
+// Values as bytes, for snapshots.
+namespace grimoire
+
+/// A value as bytes. `Data` derives it. The bytes are those of `bind.Pack`, except that a `Map` or `Set` is written
+/// in its own order. A game may go over one, so it has to come back as it was.
+@deriver(grimoire.derive_bytes, uses: [grimoire.pack_part, bind.enter_record, bind.leave, std.Malformed])
+pub trait Bytes {
+    fn pack(x: Self, mut out: buf<u8>) -> ()
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self from {} fails { std.Malformed }
+}
+impl Bytes for () {
+    @inline fn pack(_x: Self, mut _out: buf<u8>) -> () {}
+    @inline fn unpack(_bytes: [u8], mut _r: bind.Reader) -> Self fails { std.Malformed } { () }
+}
+impl Bytes for bool {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for u8 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for u16 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for u32 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for u64 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for i8 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for i16 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for i32 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for i64 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for f32 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for f64 {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for str {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl Bytes for Entity {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { bind.Pack.unpack<Self>(bytes, mut r)? }
+}
+impl<T: Bytes> Bytes for Option<T> {
+    fn pack(x: Self, mut out: buf<u8>) -> () { match x { .None => bind.Pack.pack(0u8, mut out), .Some(v) => { bind.Pack.pack(1u8, mut out); Bytes.pack(v, mut out) } } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let tag = bind.byte(bytes, mut r)?
+        if tag == 0 { return .None }
+        if tag != 1 { fail std.Malformed { at: r.at } }
+        bind.enter(mut r)?
+        let v = Bytes.unpack<T>(bytes, mut r)?
+        bind.leave(mut r)
+        .Some(move v)
+    }
+}
+impl<T: Bytes> Bytes for Vec<T> {
+    fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x.len(), mut out); for v in x { Bytes.pack(v, mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let all: Vec<T> = []
+        let n = bind.Pack.unpack<u64>(bytes, mut r)?
+        bind.enter(mut r)?
+        for _ in 0..n { all.push(item<T>(bytes, mut r)?) }
+        bind.leave(mut r)
+        all
+    }
+}
+/// One of many. It is charged for even if it takes no bytes, or a forged file could ask for any number of them.
+@inline priv fn item<T: Bytes>(bytes: [u8], mut r: bind.Reader) -> T fails { std.Malformed } {
+    let (start, before) = (r.at, bind.remaining_budget(r))
+    let v = Bytes.unpack<T>(bytes, mut r)?
+    bind.charge(mut r, 1)?
+    bind.charge_empty_item(mut r, start, before)?
+    v
+}
+impl<K: Bytes + Eq + Hash, V: Bytes> Bytes for Map<K, V> {
+    fn pack(x: Self, mut out: buf<u8>) -> () {
+        bind.Pack.pack(x.len(), mut out)
+        x.for_each { k, v => Bytes.pack(k, mut out); Bytes.pack(v, mut out) }
+    }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let all: Map<K, V> = Map.new()
+        let n = bind.Pack.unpack<u64>(bytes, mut r)?
+        bind.enter(mut r)?
+        for i in 0..n {
+            let k = item<K>(bytes, mut r)?
+            let v = item<V>(bytes, mut r)?
+            let _ = all.put(move k, move v)
+            // The same key twice.
+            if all.len() != i + 1 { fail std.Malformed { at: r.at } }
+        }
+        bind.leave(mut r)
+        all
+    }
+}
+impl<T: Bytes + Eq + Hash> Bytes for Set<T> {
+    fn pack(x: Self, mut out: buf<u8>) -> () { bind.Pack.pack(x.len(), mut out); for v in x.items_view() { Bytes.pack(v, mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let all: Set<T> = Set.new()
+        let n = bind.Pack.unpack<u64>(bytes, mut r)?
+        bind.enter(mut r)?
+        for i in 0..n {
+            let _ = all.insert(item<T>(bytes, mut r)?)
+            if all.len() != i + 1 { fail std.Malformed { at: r.at } }
+        }
+        bind.leave(mut r)
+        all
+    }
+}
+impl<A: Bytes, B: Bytes> Bytes for (A, B) {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { Bytes.pack(x.0, mut out); Bytes.pack(x.1, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { (Bytes.unpack<A>(bytes, mut r)?, Bytes.unpack<B>(bytes, mut r)?) }
+}
+impl<A: Bytes, B: Bytes, C: Bytes> Bytes for (A, B, C) {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { Bytes.pack(x.0, mut out); Bytes.pack(x.1, mut out); Bytes.pack(x.2, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { (Bytes.unpack<A>(bytes, mut r)?, Bytes.unpack<B>(bytes, mut r)?, Bytes.unpack<C>(bytes, mut r)?) }
+}
+impl<A: Bytes, B: Bytes, C: Bytes, D: Bytes> Bytes for (A, B, C, D) {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { Bytes.pack(x.0, mut out); Bytes.pack(x.1, mut out); Bytes.pack(x.2, mut out); Bytes.pack(x.3, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { (Bytes.unpack<A>(bytes, mut r)?, Bytes.unpack<B>(bytes, mut r)?, Bytes.unpack<C>(bytes, mut r)?, Bytes.unpack<D>(bytes, mut r)?) }
+}
+// Blood has no way yet to write these once for every length.
+impl<T: Bytes> Bytes for [T; 2] {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { for i in 0..2u64 { Bytes.pack(x[i], mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { [Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?] }
+}
+impl<T: Bytes> Bytes for [T; 3] {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { for i in 0..3u64 { Bytes.pack(x[i], mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { [Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?] }
+}
+impl<T: Bytes> Bytes for [T; 4] {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { for i in 0..4u64 { Bytes.pack(x[i], mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { [Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?] }
+}
+impl<T: Bytes> Bytes for [T; 8] {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { for i in 0..8u64 { Bytes.pack(x[i], mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { [Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?] }
+}
+impl<T: Bytes> Bytes for [T; 9] {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { for i in 0..9u64 { Bytes.pack(x[i], mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { [Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?] }
+}
+impl<T: Bytes> Bytes for [T; 16] {
+    @inline fn pack(x: Self, mut out: buf<u8>) -> () { for i in 0..16u64 { Bytes.pack(x[i], mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { [Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?] }
+}
+
+/// Whether Blood's own deriver refuses a type, although it can be written.
+priv fn needs_ours(s: std.meta.Schema, t: std.meta.Ty) -> bool {
+    match std.meta.ty_node(s, t) {
+        .Array { .. } => true
+        .Tuple { items } => items.len() > 3 || items.any({ x => needs_ours(s, x) })
+        .Named { args, .. } => args.any({ x => needs_ours(s, x) })
+        _ => false
+    }
+}
+/// Blood's own deriver does everything but fixed arrays and long tuples. This writes structs with those.
+@budget(max_steps: 4000000)
+pub fn grimoire.derive_bytes(s: std.meta.Schema) -> std.meta.DerivePlan {
+    if !s.fields().any({ f => needs_ours(s, f.ty) }) { return bind.derive_pack(s) }
+    try {
+        let b = std.meta.builder(s)
+        let put = std.meta.declared_use(s, "grimoire.pack_part")?
+        let enter = std.meta.declared_use(s, "bind.enter_record")?
+        let leave = std.meta.declared_use(s, "bind.leave")?
+        let p0 = std.meta.param(mut b, 0u32)
+        let p1 = std.meta.param(mut b, 1u32)
+        let puts: Vec<std.meta.Expr> = []
+        let inits: Vec<std.meta.FieldInit> = []
+        for f in s.fields() {
+            let part = std.meta.field_expr(mut b, p0, f.name)
+            puts.push(quote { $put($part, mut $p1) })
+            let get = std.meta.trait_call_typed(mut b, s.trait_def, "unpack", [f.ty], [std.meta.read_arg(p0), std.meta.inout_arg(p1)])
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $get? } })
+        }
+        let pack = std.meta.block_stmts(mut b, puts)
+        let made = std.meta.quote_record(mut b, s.target, inits)
+        let me = std.meta.push_ty(mut b, .SelfType)
+        let unpack = quote { $enter(mut $p1, 1)?; let v: $(me) = $made; $leave(mut $p1); v }
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "pack", overflow: .Default, body: pack },
+            std.meta.ImplFn { name: "unpack", overflow: .Default, body: unpack },
+        ])
+    } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

@@ -10,7 +10,8 @@
 //
 // Three things here look odd and are there for speed. Measure before you tidy them:
 //   - Everything is `@inline(always)`, and calls `f` in one place only. With just `@inline`, two systems with the
-//     same component types share a copy that calls the body through a pointer, which is three times slower.
+//     same component types share a copy that calls the body through a pointer, which is three times slower. It
+//     can still happen, depending on the rest of the program, so measure in your own game.
 //   - Rows are handed on in runs of neighbours, as slices, which is what lets the compiler use SIMD.
 //   - Row numbers are added without an overflow check, which would stop that. They always fit.
 namespace grimoire

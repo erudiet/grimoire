@@ -119,8 +119,10 @@ impl<T: Default + Fields + std.Storable> Save for Tracked<T> {
         snap_add(mut to, "$name#marks", "marks", move out)
     }
     fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
+        // First, because the values alone would skip these.
+        let marks = snap_piece(mut from, "$name#marks", "marks")?
         Save.load(mut s.rows, name, mut from)?
-        let .Some(p) = snap_piece(mut from, "$name#marks", "marks")? else {
+        let .Some(p) = marks else {
             // It was another kind of store, so all of it is news.
             let at = Cursor.new()
             while at.next(s.rows) is .Some(r) { s.room(r); s.mark(r) }

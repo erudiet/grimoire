@@ -214,7 +214,7 @@ test "a save made with 0.3.0 still loads, and is still written the same" {
     assert grimoire.digest(back) == grimoire.digest(w)
 }
 
-@derive(grimoire.Data, Default) pub struct Wrap<T: bind.Pack + Default + grimoire.Fields + std.Storable> { pub x: T }
+@derive(grimoire.Data, Default) pub struct Wrap<T: Default + grimoire.Bytes + grimoire.Fields + std.Storable> { pub x: T }
 @derive(grimoire.Data, Default) pub struct Tree { pub v: u32 = 0, pub under: Vec<Tree> = [] }
 @derive(grimoire.Data, Default) pub struct TreeNow { pub v: u32 = 0, pub under: Vec<TreeNow> = [] }
 test "a type that changed deep inside generic ones is noticed, and one that holds itself still loads" {
@@ -337,4 +337,49 @@ test "a queue with more bare events than a save can hold is told when it is save
     w.rung.send(Rang {})
     let refused = try { let _s = grimoire.snapshot(w, 1)?; false } catch { grimoire.SaveError.TooLarge { name } => name == "rung", _ => false }
     assert refused
+}
+
+@derive(grimoire.Data, Default) pub struct Pack { pub bag: Map<u32, str> = Map.new(), pub worn: Set<u32> = Set.new() }
+@derive(grimoire.Data) pub struct Held { pub packs: Vec<Pack> = [], pub grid: [u32; 4] = [0; 4], pub turn: [[f32; 3]; 3], pub four: (u8, u16, str, bool) }
+impl Default for Held { fn default() -> Self { let row: [f32; 3] = [0.0; 3]; Held { turn: [row, row, row], four: (0, 0, "", false) } } }
+priv fn orders(p: Pack) -> (Vec<u32>, Vec<u32>) {
+    let (a, b): (Vec<u32>, Vec<u32>) = ([], [])
+    for k in p.bag.keys_view() { a.push(k) }
+    for k in p.worn.items_view() { b.push(k) }
+    (a, b)
+}
+test "maps, sets, arrays and tuples come back as they were, in their own order" {
+    let w: grimoire.Res<Held> = Default.default()
+    let p: Pack = Default.default()
+    for k in [5u32, 1, 9, 3, 7] { let _ = p.bag.put(k, "n$k"); let _ = p.worn.insert(k) }
+    let _ = p.bag.remove(1)
+    let was = orders(p)
+    assert was.1 == [5, 1, 9, 3, 7]
+    w.it.packs.push(move p)
+    w.it.grid = [1, 2, 3, 4]
+    w.it.turn[2][1] = 8.5
+    w.it.four = (1, 2, "three", true)
+    let s = grimoire.snapshot(w, 1)?
+    let b = s.load<grimoire.Res<Held>>()?
+    assert orders(b.it.packs[0]) == was && grimoire.digest(b) == grimoire.digest(w)
+    assert b.it.grid == [1, 2, 3, 4] && b.it.turn[2] == [0.0, 8.5, 0.0] && b.it.four.2 == "three" && b.it.four.3
+    // In another order it is another world, because a rule that goes over it does something else.
+    let _ = b.it.packs[0].worn.remove(5)
+    let _ = b.it.packs[0].worn.insert(5)
+    assert grimoire.digest(b) != grimoire.digest(w)
+}
+
+@derive(grimoire.Store, grimoire.Save, Default) pub struct Told { pub ents: grimoire.Entities, pub a: grimoire.Tracked<u32>, pub b: grimoire.Tracked<u32> }
+@derive(grimoire.Store, grimoire.Save, Default) pub struct Quiet { pub ents: grimoire.Entities, pub a: grimoire.Paged<u32>, pub b: grimoire.Packed<u32> }
+test "a store can stop or start keeping track without losing a save" {
+    let w: Told = Default.default()
+    let r = w.ents.spawn()
+    w.a.put(r, 4)
+    w.b.put(r, 5)
+    let s = grimoire.snapshot(w, 1)?
+    let q = s.load<Quiet>()?
+    assert q.a.get(r) == 4 && q.b.get(r) == 5
+    let t = grimoire.snapshot(q, 1)?
+    let back = t.load<Told>()?
+    assert back.a.get(r) == 4 && back.b.get(r) == 5 && back.a.changed(0, 0) == 1
 }
