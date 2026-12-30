@@ -129,10 +129,11 @@ impl<T: Default + Fields + std.Storable> Save for Tracked<T> {
 priv fn Tracked.unpack<T>(mut s: Tracked<T>, bytes: [u8], slots: u64) fails { std.Malformed } {
     let r = reader_of(bytes)
     s.now = bind.Pack.unpack<u64>(bytes, mut r)?
+    if s.now > MOST { fail std.Malformed { at: r.at } }
     while r.at < bytes.len {
         let i = bind.Pack.unpack<u64>(bytes, mut r)?
         let ago = bind.Pack.unpack<u64>(bytes, mut r)?
-        if i >= slots || ago >= s.now || s.now > MOST { fail std.Malformed { at: r.at } }
+        if i >= slots || ago >= s.now { fail std.Malformed { at: r.at } }
         s.room(row_of(i))
         s.marks[i >> 10][i & 1023] = s.now - ago
         s.newest[i >> 6] = std.num.max(s.newest[i >> 6], s.now - ago)

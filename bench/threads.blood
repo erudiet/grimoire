@@ -1,4 +1,6 @@
-// Times work shared out over threads against the same work on one. Set `BLOOD_THREADS` to choose how many.
+// Times a plain pass, the same pass shared out but on one thread, and shared out over all of them. The first two
+// differ only in how Blood compiled the loop. What threads bring is the difference between the last two.
+// Set `BLOOD_THREADS` to choose how many.
 namespace bench.threads
 
 /// About as light as a system gets.
@@ -25,23 +27,46 @@ namespace bench.threads
         grimoire.job2(mut mine, { mut s => heavy_one(mut s, vel) }, { mut s => heavy_one(mut s, vel) }) } }
 }
 
-priv fn compare(n: u64) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+/// The best times of a light system, a heavy one, and two heavy ones at once.
+@derive(Copy) pub struct Times { light: u64, heavy: u64, two: u64 }
+priv const NEVER: Times = Times { light: std.u64.MAX, heavy: std.u64.MAX, two: std.u64.MAX }
+pub struct World { a: grimoire.Paged<bench.Vec3>, b: grimoire.Paged<bench.Vec3>, vel: grimoire.Paged<bench.Vec3> }
+priv fn filled(n: u64) -> World {
     let ents: grimoire.Entities = Default.default()
-    let (a, b, vel): (grimoire.Paged<bench.Vec3>, grimoire.Paged<bench.Vec3>, grimoire.Paged<bench.Vec3>) = (Default.default(), Default.default(), Default.default())
-    for i in 0..n { let r = ents.spawn(); a.put(r, bench.Vec3 { x: i.to_f32() }); b.put(r, bench.Vec3 {}); vel.put(r, bench.Vec3 { x: 1.0, y: 2.0, z: 3.0 }) }
-    let m = std.u64.MAX
-    let (l1, ln, h1, hn, t1, tn) = (m, m, m, m, m, m)
-    for _ in 0..std.num.max(50, 20_000_000 / n) {
-        let c = std.perf.now_ns()
-        bench.drift(mut a, vel); c = bench.best(mut l1, c)
-        light_all(mut a, vel); c = bench.best(mut ln, c)
-        heavy_one(mut a, vel); c = bench.best(mut h1, c)
-        heavy_all(mut a, vel); c = bench.best(mut hn, c)
-        heavy_one(mut a, vel); heavy_one(mut b, vel); c = bench.best(mut t1, c)
-        both(mut a, mut b, vel); let _ = bench.best(mut tn, c)
-    }
-    std.sys.Stdio.write_out("$n on ${std.tasks.Tasks.width()} threads, in ns, one against all: light=$l1/$ln heavy=$h1/$hn two systems=$t1/$tn\n")?
+    let w = World { a: Default.default(), b: Default.default(), vel: Default.default() }
+    for i in 0..n { let r = ents.spawn(); w.a.put(r, bench.Vec3 { x: i.to_f32() }); w.b.put(r, bench.Vec3 {}); w.vel.put(r, bench.Vec3 { x: 1.0, y: 2.0, z: 3.0 }) }
+    w
 }
+priv fn rounds(n: u64) -> u64 { std.num.max(50, 10_000_000 / n) }
+priv fn plain(n: u64) -> (Times, f32) {
+    let (w, t) = (filled(n), NEVER)
+    for _ in 0..rounds(n) {
+        let c = std.perf.now_ns()
+        bench.drift(mut w.a, w.vel); c = bench.best(mut t.light, c)
+        heavy_one(mut w.a, w.vel); c = bench.best(mut t.heavy, c)
+        heavy_one(mut w.a, w.vel); heavy_one(mut w.b, w.vel); let _ = bench.best(mut t.two, c)
+    }
+    (t, sum(w))
+}
+priv fn shared(n: u64) -> (Times, f32) needs { std.tasks.Tasks } {
+    let (w, t) = (filled(n), NEVER)
+    for _ in 0..rounds(n) {
+        let c = std.perf.now_ns()
+        light_all(mut w.a, w.vel); c = bench.best(mut t.light, c)
+        heavy_all(mut w.a, w.vel); c = bench.best(mut t.heavy, c)
+        both(mut w.a, mut w.b, w.vel); let _ = bench.best(mut t.two, c)
+    }
+    (t, sum(w))
+}
+/// Differs if the three ways don't end in the same world.
+priv fn sum(w: World) -> f32 { let s: f32 = 0.0; grimoire.scan2(w.a, w.b) { _r, a, b => s += a.x + a.y * 3.0 + b.z }; s }
+
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    provide { std.tasks.PoolTasks } { for n in [4_000u64, 10_000, 30_000, 100_000, 1_000_000] { compare(n)? } }
+    for n in [4_000u64, 10_000, 30_000, 100_000, 1_000_000] {
+        let (p, x) = plain(n)
+        let (o, y) = provide { std.tasks.Tasks.Deterministic } { shared(n) }
+        let (a, z, width) = provide { std.tasks.PoolTasks } { let (t, s) = shared(n); (t, s, std.tasks.Tasks.width()) }
+        let same = if x == y && y == z { "same world" } else { "DIFFERENT WORLDS" }
+        std.sys.Stdio.write_out("$n entities, ns, plain/shared on 1/shared on $width: light=${p.light}/${o.light}/${a.light} heavy=${p.heavy}/${o.heavy}/${a.heavy} two systems=${p.two}/${o.two}/${a.two}, $same\n")?
+    }
 }

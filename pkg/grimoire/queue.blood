@@ -3,11 +3,14 @@ namespace grimoire
 
 /// Events of one kind, in the order they were sent. They stay until the game clears them, usually once a step.
 /// Name entities in them by `Entity`, since a `Row` may have changed hands by the time they are read.
+/// If the events have no fields, a snapshot with more than 1,048,576 of them can't be loaded.
 pub struct Queue<T> {
     priv items: Vec<T> = []
     /// How many were cleared before the first one here.
     priv before: u64 = 0
 }
+/// As many events without fields as a save may hold.
+priv const BARE: u64 = 1 << 20
 pub fn Queue.send<T>(mut s: Queue<T>, move v: T) { s.items.push(move v) }
 pub fn Queue.len<T>(s: Queue<T>) -> u64 { s.items.len() }
 /// Clears the queue but keeps its storage. Readers miss any events they haven't read yet.
@@ -44,8 +47,8 @@ impl<T: Default + Fields + std.Storable> Save for Queue<T> {
         let .Some(p) = snap_piece(mut from, name, "queue")? else { return }
         let (before, len) = unpack_all<(u64, u64)>(from.pieces[p].bytes.view_of()) catch { std.Malformed { .. } => fail SaveError.Broken { name: name.clone() } }
         let c = snap_reading<T>(mut from, name)?
-        // Every event takes some room in the file, unless there is nothing to an event but that it happened.
-        if before > MOST || len > std.u32.MAX.to_u64() || (len > 0 && c.at.is_empty() && Fields.count<T>() > 0) { fail SaveError.Broken { name: name.clone() } }
+        // Events take room in the file unless none of their fields are in it, so then a forged file could name any number.
+        if before > MOST || len > std.u32.MAX.to_u64() || (c.at.is_empty() && len > BARE) { fail SaveError.Broken { name: name.clone() } }
         s.before = before
         for _ in 0..len { s.items.push(read_next<T>(mut c, from)?) }
         read_done(c, from)?

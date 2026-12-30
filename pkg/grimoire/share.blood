@@ -3,6 +3,7 @@
 // Only `Paged` stores can be split this way. Pass the pages from `share` to `par_for_chunks_mut`.
 // Workers can read other stores, but each worker updates only its own pages. Collect results in each
 // page's `out`. Once the workers finish, `share` restores the pages and returns their results in page order.
+// It also restores them if the block fails.
 //
 //     pub fn age(mut shot: grimoire.Paged<Shot>, wind: grimoire.Paged<Wind>)
 //         -> Vec<Vec<grimoire.Row>> needs { std.tasks.Tasks } {
@@ -31,53 +32,66 @@ pub struct Part<A, B, O> {
     pub out: O
 }
 @inline priv fn Paged.has_page<T>(s: Paged<T>, p: u64) -> bool { p < s.pages.len() && !s.pages[p].is_empty() }
+/// A page that lost its last row stays in memory. It doesn't count, or outcomes would depend on what used to be there.
+priv fn Paged.has_rows<T>(s: Paged<T>, p: u64) -> bool { for i in 0..PAGE_WORDS { if Rows.bits(s.mask, p * PAGE_WORDS + i) != 0 { return true } }; false }
 
 /// Shares out the pages of `a` to change them, and returns the `out` of each. Use `each_in` to `each4_in`.
+/// Pages without rows are left out. Leave every page where it is in the list, or this traps.
 @inline(always) pub fn share<A: std.Storable, O: Default + std.Storable>(mut a: Paged<A>, work: (mut Vec<Part<A, (), O>>) -> () from {}) -> Vec<O> {
     let parts = pages_out<A, O>(mut a)
+    let n = parts.len()
+    defer pages_back(mut a, mut parts, n)
     work(mut parts)
-    pages_back(mut a, move parts)
+    outs_of(mut parts)
 }
 priv fn pages_out<A: std.Storable, O: Default + std.Storable>(mut a: Paged<A>) -> Vec<Part<A, (), O>> {
     let parts: Vec<Part<A, (), O>> = Vec.with_capacity(a.pages.len())
     for p in 0..a.pages.len() {
-        if a.has_page(p) { parts.push(Part<A, (), O> { p, ma: page_mask(a.mask, p), mb: [0; 16], a: std.mem.take(mut a.pages[p]), b: [], out: Default.default<O>() }) }
+        if a.has_rows(p) { parts.push(Part<A, (), O> { p, ma: page_mask(a.mask, p), mb: [0; 16], a: std.mem.take(mut a.pages[p]), b: [], out: Default.default<O>() }) }
     }
     parts
 }
-priv fn pages_back<A: std.Storable, O: std.Storable>(mut a: Paged<A>, move parts: Vec<Part<A, (), O>>) -> Vec<O> {
+priv fn pages_back<A: std.Storable, O: std.Storable>(mut a: Paged<A>, mut parts: [Part<A, (), O>], n: u64) {
+    for x in mut parts { a.pages[x.p] = std.mem.take(mut x.a) }
+    let _ = pages_left_in_place(parts, n)
+}
+/// Traps when a block took pages out of the list, or changed their order.
+priv fn pages_left_in_place<A, B, O>(parts: [Part<A, B, O>], n: u64) -> bool ensures { ok => ok } {
+    for i in 1..parts.len { if parts[i].p <= parts[i - 1].p { return false } }
+    parts.len == n
+}
+priv fn outs_of<A: std.Storable, B: std.Storable, O: Default + std.Storable>(mut parts: [Part<A, B, O>]) -> Vec<O> {
     let outs: Vec<O> = Vec.with_capacity(parts.len())
-    for x in move parts { let Part { p, a: page, out, .. } = move x; a.pages[p] = move page; outs.push(move out) }
+    for x in mut parts { outs.push(std.mem.take(mut x.out)) }
     outs
 }
 /// Pairs pages present in both `a` and `b` so workers can update both. Use `each2_mut2_in` or `each3_mut2_in`.
 @inline(always) pub fn share2<A: std.Storable, B: std.Storable, O: Default + std.Storable>(mut a: Paged<A>, mut b: Paged<B>, work: (mut Vec<Part<A, B, O>>) -> () from {}) -> Vec<O> {
     let parts = pages_out2<A, B, O>(mut a, mut b)
+    let n = parts.len()
+    defer pages_back2(mut a, mut b, mut parts, n)
     work(mut parts)
-    pages_back2(mut a, mut b, move parts)
+    outs_of(mut parts)
 }
 priv fn pages_out2<A: std.Storable, B: std.Storable, O: Default + std.Storable>(mut a: Paged<A>, mut b: Paged<B>) -> Vec<Part<A, B, O>> {
     let parts: Vec<Part<A, B, O>> = Vec.with_capacity(a.pages.len())
     for p in 0..a.pages.len() {
-        if a.has_page(p) && b.has_page(p) {
+        if a.has_rows(p) && b.has_rows(p) {
             parts.push(Part<A, B, O> { p, ma: page_mask(a.mask, p), mb: page_mask(b.mask, p), a: std.mem.take(mut a.pages[p]), b: std.mem.take(mut b.pages[p]), out: Default.default<O>() })
         }
     }
     parts
 }
-priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, move parts: Vec<Part<A, B, O>>) -> Vec<O> {
-    let outs: Vec<O> = Vec.with_capacity(parts.len())
-    for x in move parts { let Part { p, a: one, b: two, out, .. } = move x; a.pages[p] = move one; b.pages[p] = move two; outs.push(move out) }
-    outs
+priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, mut parts: [Part<A, B, O>], n: u64) {
+    for x in mut parts { a.pages[x.p] = std.mem.take(mut x.a); b.pages[x.p] = std.mem.take(mut x.b) }
+    let _ = pages_left_in_place(parts, n)
 }
 /// Shares out the pages of `a` to read them, and returns the `out` of each. Use `scan_in` to `scan3_in`.
 @inline(always) pub fn survey<A: std.Storable, O: Default + std.Storable>(a: Paged<A>, work: (mut Vec<Part<(), (), O>>) -> () from {}) -> Vec<O> {
     let parts: Vec<Part<(), (), O>> = Vec.with_capacity(a.pages.len())
-    for p in 0..a.pages.len() { if a.has_page(p) { parts.push(Part<(), (), O> { p, ma: [0; 16], mb: [0; 16], a: [], b: [], out: Default.default<O>() }) } }
+    for p in 0..a.pages.len() { if a.has_rows(p) { parts.push(Part<(), (), O> { p, ma: [0; 16], mb: [0; 16], a: [], b: [], out: Default.default<O>() }) } }
     work(mut parts)
-    let outs: Vec<O> = Vec.with_capacity(parts.len())
-    for x in move parts { let Part { out, .. } = move x; outs.push(move out) }
-    outs
+    outs_of(mut parts)
 }
 
 /// `each` for these pages. The body also gets the page's `out`.
@@ -210,11 +224,11 @@ pub struct Job2<A, B> { priv nr: u64, priv a: A, priv b: B }
         Job2<A, B> { nr: 0, a: std.mem.take(mut a), b: Default.default<B>() },
         Job2<A, B> { nr: 1, a: Default.default<A>(), b: std.mem.take(mut b) },
     ]
+    defer hand_back2(mut a, mut b, mut jobs)
     work(mut jobs)
-    for j in move jobs {
-        let Job2 { nr, a: a2, b: b2 } = move j
-        if nr == 0 { a = move a2 } else { b = move b2 }
-    }
+}
+priv fn hand_back2<A: Default + std.Storable, B: Default + std.Storable>(mut a: A, mut b: B, mut jobs: [Job2<A, B>]) {
+    for j in mut jobs { if j.nr == 0 { a = std.mem.take(mut j.a) } else { b = std.mem.take(mut j.b) } }
 }
 @inline(always) pub fn job2<A: std.Storable, B: std.Storable>(mut mine: [Job2<A, B>], fa: (mut A) -> () from {}, fb: (mut B) -> () from {}) {
     for j in mut mine { if j.nr == 0 { fa(mut j.a) } else { fb(mut j.b) } }
@@ -229,11 +243,11 @@ pub struct Job3<A, B, C> { priv nr: u64, priv a: A, priv b: B, priv c: C }
         Job3<A, B, C> { nr: 1, a: Default.default<A>(), b: std.mem.take(mut b), c: Default.default<C>() },
         Job3<A, B, C> { nr: 2, a: Default.default<A>(), b: Default.default<B>(), c: std.mem.take(mut c) },
     ]
+    defer hand_back3(mut a, mut b, mut c, mut jobs)
     work(mut jobs)
-    for j in move jobs {
-        let Job3 { nr, a: a2, b: b2, c: c2 } = move j
-        if nr == 0 { a = move a2 } else if nr == 1 { b = move b2 } else { c = move c2 }
-    }
+}
+priv fn hand_back3<A: Default + std.Storable, B: Default + std.Storable, C: Default + std.Storable>(mut a: A, mut b: B, mut c: C, mut jobs: [Job3<A, B, C>]) {
+    for j in mut jobs { if j.nr == 0 { a = std.mem.take(mut j.a) } else if j.nr == 1 { b = std.mem.take(mut j.b) } else { c = std.mem.take(mut j.c) } }
 }
 @inline(always) pub fn job3<A: std.Storable, B: std.Storable, C: std.Storable>(mut mine: [Job3<A, B, C>], fa: (mut A) -> () from {}, fb: (mut B) -> () from {}, fc: (mut C) -> () from {}) {
     for j in mut mine { if j.nr == 0 { fa(mut j.a) } else if j.nr == 1 { fb(mut j.b) } else { fc(mut j.c) } }
@@ -249,11 +263,11 @@ pub struct Job4<A, B, C, D> { priv nr: u64, priv a: A, priv b: B, priv c: C, pri
         Job4<A, B, C, D> { nr: 2, a: Default.default<A>(), b: Default.default<B>(), c: std.mem.take(mut c), d: Default.default<D>() },
         Job4<A, B, C, D> { nr: 3, a: Default.default<A>(), b: Default.default<B>(), c: Default.default<C>(), d: std.mem.take(mut d) },
     ]
+    defer hand_back4(mut a, mut b, mut c, mut d, mut jobs)
     work(mut jobs)
-    for j in move jobs {
-        let Job4 { nr, a: a2, b: b2, c: c2, d: d2 } = move j
-        if nr == 0 { a = move a2 } else if nr == 1 { b = move b2 } else if nr == 2 { c = move c2 } else { d = move d2 }
-    }
+}
+priv fn hand_back4<A: Default + std.Storable, B: Default + std.Storable, C: Default + std.Storable, D: Default + std.Storable>(mut a: A, mut b: B, mut c: C, mut d: D, mut jobs: [Job4<A, B, C, D>]) {
+    for j in mut jobs { if j.nr == 0 { a = std.mem.take(mut j.a) } else if j.nr == 1 { b = std.mem.take(mut j.b) } else if j.nr == 2 { c = std.mem.take(mut j.c) } else { d = std.mem.take(mut j.d) } }
 }
 @inline(always) pub fn job4<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(mut mine: [Job4<A, B, C, D>], fa: (mut A) -> () from {}, fb: (mut B) -> () from {}, fc: (mut C) -> () from {}, fd: (mut D) -> () from {}) {
     for j in mut mine { if j.nr == 0 { fa(mut j.a) } else if j.nr == 1 { fb(mut j.b) } else if j.nr == 2 { fc(mut j.c) } else { fd(mut j.d) } }

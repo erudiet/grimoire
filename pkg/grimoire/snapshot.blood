@@ -71,13 +71,15 @@ pub fn Snapshot.load<W: Default + Save + std.Storable>(mut s: Snapshot) -> W fai
     for p in s.pieces { if !p.used { fail SaveError.Unknown { name: p.name.clone() } } }
     w
 }
-/// Reads a named store into an empty store and removes the data it read from the snapshot. Returns `false`
-/// if nothing matched. To change a type, fill a store of the old type, load the rest of the world, then
+/// Reads a named store, puts it in `into` and removes the data it read from the snapshot. Returns `false`
+/// if nothing matched. If this fails, `into` is as it was. To change a type, fill a store of the old type, load the rest of the world, then
 /// convert the values. The rows match in both stores.
-pub fn Snapshot.fill<S: Save>(mut s: Snapshot, mut into: S, name: str) -> bool fails { SaveError } {
+pub fn Snapshot.fill<S: Default + Save + std.Storable>(mut s: Snapshot, mut into: S, name: str) -> bool fails { SaveError } {
     if !s.pieces.any({ p => within_name(p.name, name) }) { return false }
     s.start()?
-    Save.load(mut into, name, mut s)?
+    let got: S = Default.default()
+    Save.load(mut got, name, mut s)?
+    into = move got
     let before = s.pieces.len()
     s.pieces.retain { p => !p.used }
     s.pieces.len() != before

@@ -65,3 +65,39 @@ test "a save that contradicts itself is refused" {
     snap_add(mut t, "keys.it", "u64", move same)
     assert trouble(mut t) == "keys"
 }
+
+@derive(Store, Save, Default)
+priv struct Clocked { ents: Entities, hp: Tracked<u32>, news: Queue<()> }
+
+test "a forged counter or count is refused, whatever else is in the piece" {
+    let w: Clocked = Default.default()
+    let _ = w.ents.spawn()
+    for (piece, shape, bytes) in [("hp#marks", "marks", packed(std.u64.MAX)), ("news", "queue", packed((std.u64.MAX, 0u64))), ("news", "queue", packed((0u64, 1u64 << 31)))] {
+        let s = snapshot(w, 1)
+        let _ = s.forget(piece)
+        snap_add(mut s, piece, shape, bytes.clone())
+        let refused = try { let _w = s.load<Clocked>()?; false } catch { SaveError.Broken { .. } => true, _ => false }
+        assert refused
+    }
+}
+
+test "a store that couldn't be filled is as it was" {
+    let w: Clocked = Default.default()
+    let r = w.ents.spawn()
+    w.hp.put(r, 7)
+    let s = snapshot(w, 1)
+    let _ = s.forget("hp#marks")
+    snap_add(mut s, "hp#marks", "marks", packed(std.u64.MAX))
+    let into: Tracked<u32> = Default.default()
+    into.put(r, 9)
+    let filled = try { s.fill(mut into, "hp")? } catch { SaveError.Broken { .. } => false, _ => true }
+    assert !filled && into.get(r) == 9 && into.drop(r)
+
+    // Its second link is to somebody dead.
+    let t = small()
+    let _ = t.forget("ties")
+    snap_add(mut t, "ties", "links", link_piece([(0, 1, 0), (1, 2, 0)]))
+    let ties: Links<(), Loose> = Default.default()
+    let done = try { t.fill(mut ties, "ties")? } catch { SaveError.Broken { .. } => false, _ => true }
+    assert !done && Store.count(ties) == 0
+}

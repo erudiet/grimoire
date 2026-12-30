@@ -3,15 +3,24 @@ namespace grimoire
 
 /// Derive this on every type that a saved world holds, and `Default` too if it is a component itself.
 /// It stands for `bind.Pack`, which turns a value into bytes, and `Fields`.
+///
+/// A `Map` or `Set` comes back sorted by key. If its order decides anything in the game, go over it sorted, or a
+/// loaded world can go another way than the one that was saved. A value may be nested 200 deep, where each type
+/// and each `Vec` in it counts for one. A snapshot of anything deeper can't be loaded.
 @deriver(expand_derives: [bind.Pack, grimoire.Fields])
 pub trait Data {}
 
 /// Describes the structure of a saved type. Renaming the type leaves its shape unchanged.
 @derive(Default)
-pub struct Shape { priv text: str = "", priv open: Vec<str> = [] }
+pub struct Shape { priv text: str = "", priv open: Vec<str> = [], priv aside: Vec<(str, Vec<str>)> = [] }
 pub fn Shape.say(mut s: Shape, t: str) { s.text = "${s.text}$t" }
+/// Comes before a type's arguments, and `enter` after them. Without its arguments, a generic type inside another
+/// of its kind would look like a recursive reference.
+pub fn Shape.args(mut s: Shape) { s.aside.push((std.mem.take(mut s.text), std.mem.take(mut s.open))) }
 /// Begins a type description. For a recursive reference, records the reference and returns `false`.
-pub fn Shape.enter(mut s: Shape, name: str) -> bool {
+pub fn Shape.enter(mut s: Shape, path: str) -> bool {
+    let name = "$path<${s.text}>"
+    if s.aside.try_pop() is .Some((text, open)) { s.text = text; s.open = open }
     for i in 0..s.open.len() { if s.open[i] == name { s.say("^${s.open.len() - i}"); return false } }
     s.open.push(name.clone())
     true
@@ -20,7 +29,7 @@ pub fn Shape.leave(mut s: Shape) { let _ = s.open.try_pop() }
 
 /// The parts of a component that are saved apart from each other, so that one can be added or left out later.
 /// A struct has its fields. Any other type has one part, called `it`.
-@deriver(grimoire.derive_fields, uses: [grimoire.pack_part, grimoire.unpack_part, grimoire.Shape.say, grimoire.Shape.enter, grimoire.Shape.leave])
+@deriver(grimoire.derive_fields, uses: [grimoire.pack_part, grimoire.unpack_part, grimoire.Shape.say, grimoire.Shape.args, grimoire.Shape.enter, grimoire.Shape.leave])
 pub trait Fields {
     fn shape(mut s: Shape) -> ()
     fn count() -> u64
@@ -199,6 +208,7 @@ pub fn grimoire.derive_fields(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {
         let b = std.meta.builder(s)
         let say = std.meta.declared_use(s, "grimoire.Shape.say")?
+        let args = std.meta.declared_use(s, "grimoire.Shape.args")?
         let enter = std.meta.declared_use(s, "grimoire.Shape.enter")?
         let leave = std.meta.declared_use(s, "grimoire.Shape.leave")?
         let pack = std.meta.declared_use(s, "grimoire.pack_part")?
@@ -234,7 +244,10 @@ pub fn grimoire.derive_fields(s: std.meta.Schema) -> std.meta.DerivePlan {
         steps.push(quote { $leave(mut $out) })
         let all = std.meta.block_stmts(mut b, steps)
         let path = info.path
-        let shape = quote { if $enter(mut $out, $path) { $all } else { () } }
+        let first: Vec<std.meta.Expr> = [quote { $args(mut $out) }]
+        for t in info.type_args { first.push(std.meta.trait_call_typed(mut b, s.trait_def, "shape", [t], [std.meta.inout_arg(out)])) }
+        first.push(quote { if $enter(mut $out, $path) { $all } else { () } })
+        let shape = std.meta.block_stmts(mut b, first)
         let fns: Vec<std.meta.ImplFn> = [std.meta.ImplFn { name: "shape", overflow: .Default, body: shape }]
         let v = std.meta.param(mut b, 0u32)
         let p2 = std.meta.param(mut b, 2u32)

@@ -213,3 +213,33 @@ test "a save made with 0.3.0 still loads, and is still written the same" {
     let back = (try { let s = grimoire.Snapshot.open(old)?; s.load<World>()? } catch { _ => { assert false; return } })
     assert grimoire.digest(back) == grimoire.digest(w)
 }
+
+@derive(grimoire.Data, Default) pub struct Wrap<T: bind.Pack + Default + grimoire.Fields + std.Storable> { pub x: T }
+@derive(grimoire.Data, Default) pub struct Tree { pub v: u32 = 0, pub under: Vec<Tree> = [] }
+@derive(grimoire.Data, Default) pub struct TreeNow { pub v: u32 = 0, pub under: Vec<TreeNow> = [] }
+test "a type that changed deep inside generic ones is noticed, and one that holds itself still loads" {
+    let deep: grimoire.Res<Wrap<Wrap<Wrap<u32>>>> = Default.default()
+    deep.it.x.x.x = 42
+    let s = grimoire.snapshot(deep, 1)
+    assert s.load<grimoire.Res<Wrap<Wrap<Wrap<u32>>>>>()?.it.x.x.x == 42
+    let noticed = try { let _w = s.load<grimoire.Res<Wrap<Wrap<Wrap<i32>>>>>()?; false } catch { grimoire.SaveError.Changed { .. } => true, _ => false }
+    assert noticed
+
+    let tree: grimoire.Res<Tree> = Default.default()
+    tree.it.under.push(Tree { v: 1, under: [Tree { v: 2 }] })
+    let t = grimoire.snapshot(tree, 1)
+    assert t.load<grimoire.Res<TreeNow>>()?.it.under[0].under[0].v == 2
+}
+
+@derive(grimoire.Data, Default) pub struct Rang {}
+@derive(grimoire.Data, Default) pub struct RangNow { pub times: u32 = 1 }
+@derive(grimoire.Save, Default) pub struct Bell { pub rung: grimoire.Queue<Rang> }
+@derive(grimoire.Save, Default) pub struct BellNow { pub rung: grimoire.Queue<RangNow> }
+test "an event without fields can be given one" {
+    let w: Bell = Default.default()
+    for _ in 0..3 { w.rung.send(Rang {}) }
+    let s = grimoire.snapshot(w, 1)
+    let b = s.load<BellNow>()?
+    assert b.rung.len() == 3
+    for e in b.rung.all() { assert e.times == 1 }
+}

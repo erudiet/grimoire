@@ -17,7 +17,7 @@ test "an order that isn't allowed changes nothing" {
     let _ = at
     let (r, q) = (b.w.ents.id(red), b.w.ents.id(blue))
     let before = grimoire.digest(b.w)
-    for o in [tactics.Order.Strike { who: r, whom: q }, .Walk { who: q, dx: 1, dy: 0 }, .Walk { who: r, dx: 1, dy: 0 }, .Guard { who: r, whom: r }, .Walk { who: grimoire.NOBODY, dx: 1, dy: 1 }] {
+    for o in [tactics.Order.Strike { who: r, whom: q }, .Walk { who: q, dx: 1, dy: 0 }, .Walk { who: r, dx: 1, dy: 0 }, .Guard { who: r, whom: r }, .Walk { who: grimoire.NOBODY, dx: 1, dy: 1 }, .Walk { who: r, dx: std.i32.MIN, dy: std.i32.MAX }] {
         assert !b.order(o)
     }
     assert grimoire.digest(b.w) == before && b.past.is_empty()

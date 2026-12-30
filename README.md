@@ -336,11 +336,16 @@ use `rename` for a new name or `forget` to discard old data. To change a type, u
 component rows belong to live entities. Use `digest` to compare saved state, as
 the [turn-based battle](games/tactics/) does after each order.
 
+A `Map` or `Set` in a component comes back sorted by key. If its order affects your
+game, sort the keys before you go over them. Otherwise a loaded world can play out
+differently from the one you saved.
+
 ## Threads
 
 Only `Paged` stores can be split across threads. Here each worker reads `heat`,
 updates its own pages of `health` and records rows with no health left in `out`.
-`share` returns one result per page, in page order, whichever worker finishes first.
+`share` returns one result for each page that has rows, in page order, whichever worker
+finishes first.
 
 ```blood
 /// Apply heat damage and collect rows with no health left, one list per page.

@@ -97,8 +97,9 @@ pub fn carry_out(mut w: World, seed: u64, o: Order) -> bool {
 priv fn walk(mut w: World, who: grimoire.Entity, dx: i32, dy: i32) -> bool {
     let .Some(r) = actor(w, who) else { return false }
     let .Some(s) = w.spots.get(r) else { return false }
+    if (dx == 0 && dy == 0) || dx < -2 || dx > 2 || dy < -2 || dy > 2 { return false }
     let to: grimoire_grid.Spot = .{ layer: s.layer, x: s.x + dx, y: s.y + dy }
-    if (dx == 0 && dy == 0) || dx.abs() > 2 || dy.abs() > 2 || !on_board(to.x, to.y) { return false }
+    if !on_board(to.x, to.y) { return false }
     let there: Vec<grimoire.Row> = []
     w.spots.around([to.layer], to, 0, mut there)
     if !there.is_empty() { return false }
