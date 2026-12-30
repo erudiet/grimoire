@@ -10,7 +10,7 @@ namespace grimoire
 ///
 /// A `Map` or `Set` comes back sorted by key. If its order decides anything in the game, go over it sorted, or a
 /// loaded world can go another way than the one that was saved. A value may be nested 200 deep, where each type
-/// and each `Vec` in it counts for one. A snapshot of anything deeper can be taken, but not loaded.
+/// and each `Vec` in it counts for one. `snapshot` fails for anything deeper.
 @deriver(expand_derives: [bind.Pack, grimoire.Fields])
 pub trait Data {}
 

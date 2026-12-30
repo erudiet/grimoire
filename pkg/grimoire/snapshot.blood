@@ -19,6 +19,9 @@ pub enum SaveError {
     /// This store has something for a row where nobody lives, or its world has no `Entities`. The game wrote to
     /// a `Row` after its entity was gone. Whoever is born there next would have it too.
     Stray { name: str }
+    /// This store holds more than can be loaded again: a value nested over 200 deep, or more than 1,048,576 events
+    /// without fields.
+    TooLarge { name: str }
 }
 
 /// What one store saves of one field, or of itself.
@@ -41,7 +44,9 @@ pub struct Snapshot {
     priv slots: u64 = 0
     /// Bytes in all pieces together.
     priv size: u64 = 0
-    /// While it is taken: the rows that links go from and to, and a store too large to load again.
+    /// While it is taken: whether to check that it can be loaded, the rows that links go from and to, and a store
+    /// too large to load again.
+    priv checked: bool = false
     priv ends: Vec<(str, Mask)> = []
     priv too_large: Option<str> = .None
 }
@@ -61,9 +66,9 @@ pub fn each_load<S: Save>(mut s: S, name: str, field: str, mut from: Snapshot) f
 /// Fails when the world couldn't be loaded again, so that you hear of it now and not when a player needs the save.
 /// In a test, it also shows whether every value in the world belongs to somebody.
 pub fn snapshot<W: Save>(w: W, version: u64) -> Snapshot fails { SaveError } {
-    let s = taken(w, version)
+    let s = taken(w, version, true)
     let known = false
-    if s.too_large is .Some(name) { fail SaveError.Broken { name: name.clone() } }
+    if s.too_large is .Some(name) { fail SaveError.TooLarge { name: name.clone() } }
     for p in s.pieces {
         if p.shape == "entities" { if known { fail SaveError.Broken { name: p.name.clone() } }; known = true }
         if p.shape != "rows" { continue }
@@ -78,14 +83,14 @@ pub fn snapshot<W: Save>(w: W, version: u64) -> Snapshot fails { SaveError } {
     s.ends = []
     s
 }
-priv fn taken<W: Save>(w: W, version: u64) -> Snapshot {
-    let s = Snapshot { version }
+priv fn taken<W: Save>(w: W, version: u64, checked: bool) -> Snapshot {
+    let s = Snapshot { version, checked }
     Save.save(w, "", mut s)
     s
 }
 /// A digest of the saved data. Use it to compare two runs of a game. `Unsaved` stores don't contribute.
 /// It covers how the world got there as far as a save does: which rows are free, and the write numbers of a `Tracked`.
-pub fn digest<W: Save>(w: W) -> u64 { taken(w, 0).digest() }
+pub fn digest<W: Save>(w: W) -> u64 { taken(w, 0, false).digest() }
 pub fn Snapshot.digest(s: Snapshot) -> u64 {
     let h: u64 = 0
     for p in s.pieces { h = std.hash.xxh64(p.bytes.view_of(), std.hash.xxh64(std.bytes.of_str(p.name), h)) }
@@ -237,14 +242,23 @@ priv fn columns_for<T: Fields>() -> Columns {
     c
 }
 @inline priv fn columns_add<T: Fields>(mut c: Columns, v: T) { for k in 0..Fields.count<T>() { Fields.pack_field(v, k, mut c.bufs[k]) } }
-priv fn columns_done<T: Fields>(move c: Columns, name: str, mut to: Snapshot) {
+priv fn columns_done<T: Default + Fields + std.Storable>(move c: Columns, name: str, mut to: Snapshot) {
     let k: u64 = 0
     for b in move c.bufs {
         let shape: Shape = Default.default()
         Fields.shape_of<T>(k, mut shape)
+        // Only a type that holds itself can be nested too deep. Reading it back is the one sure way to know.
+        if to.checked && shape.text.contains("^") && !reads_back<T>(k, b.view_of()) { to.too_large = .Some(under(name, Fields.name<T>(k))) }
         snap_add(mut to, under(name, Fields.name<T>(k)), shape.text, move b)
         k += 1
     }
+}
+/// `@cold` because saving takes half as long again when this is compiled into it.
+@cold priv fn reads_back<T: Default + Fields + std.Storable>(k: u64, bytes: [u8]) -> bool {
+    let r = reader_of(bytes)
+    let v: T = Default.default()
+    while r.at < bytes.len { Fields.unpack_field(mut v, k, bytes, mut r) catch { std.Malformed { .. } => return false } }
+    true
 }
 /// The same, read back. Fields that the snapshot doesn't have keep their default.
 priv struct Reading { name: str, at: Vec<(u64, u64, bind.Reader)> }

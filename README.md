@@ -345,7 +345,8 @@ use `rename` for a new name or `forget` to discard old data. To change a type, u
 `fill` to read the old store, load the rest of the world, then convert the values.
 
 `snapshot` fails when the world couldn't be loaded again, such as when a system wrote to
-the row of an entity that was already gone. The error names the store.
+the row of an entity that was already gone, or a value is nested more than 200 deep.
+The error names the store.
 
 `Snapshot.open` checks the file format and checksum. Loading also checks that
 component rows belong to live entities. Use `digest` to compare saved state, as
@@ -431,7 +432,7 @@ taken up to 1.1 ns in our programs. [Run the benchmark](#example-games) and meas
 In the [bullet storm](games/storm/), about 92,000 entities are alive at once.
 Each step, 1,000 bullets spawn and about as many disappear. The median step took
 0.52 ms on one thread and 0.28 ms on four. A save was 2 MB. The best times were
-1.4 ms to save and 2.9 ms to load.
+1.3 ms to save and 2.9 ms to load.
 
 ## Is it for your game?
 

@@ -312,3 +312,29 @@ test "a million values that take no room load again" {
     let back = s.load<Crowd>()?
     assert grimoire.Store.count(back.mark) == 1_100_000
 }
+
+priv fn nested(deep: u64) -> grimoire.Res<Tree> {
+    let w: grimoire.Res<Tree> = Default.default()
+    for _ in 0..deep { w.it = Tree { v: 1, under: [std.mem.take(mut w.it)] } }
+    w
+}
+test "whatever can be saved can be loaded, however deep it goes" {
+    let (fine, refused): (u64, u64) = (0, 0)
+    for deep in 0..130u64 {
+        let w = nested(deep)
+        let s = grimoire.snapshot(w, 1) catch { grimoire.SaveError.TooLarge { name } => { assert name == "under"; refused += 1; continue }, _ => { assert false; return } }
+        assert refused == 0
+        assert grimoire.digest(s.load<grimoire.Res<Tree>>()?) == grimoire.digest(w)
+        fine += 1
+    }
+    assert fine > 90 && refused > 20
+}
+test "a queue with more bare events than a save can hold is told when it is saved" {
+    let w: Bell = Default.default()
+    for _ in 0..1_048_576 { w.rung.send(Rang {}) }
+    let s = grimoire.snapshot(w, 1)?
+    assert s.load<Bell>()?.rung.len() == 1_048_576
+    w.rung.send(Rang {})
+    let refused = try { let _s = grimoire.snapshot(w, 1)?; false } catch { grimoire.SaveError.TooLarge { name } => name == "rung", _ => false }
+    assert refused
+}
