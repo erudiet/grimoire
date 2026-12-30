@@ -1,9 +1,8 @@
-// Chance that comes out the same on every run.
+// Repeatable rolls for game rules.
 namespace grimoire
 
-/// Random numbers for one entity, one step and one purpose. With a single generator for a whole game, one more
-/// roll anywhere changes every roll after it. Here nothing changes but the rolls you touched, and it doesn't
-/// matter who rolls first. `why` is a number of your own for each purpose, so that two rules don't roll alike.
+/// Returns a generator for one entity, step and purpose. The same arguments restart the same sequence.
+/// Give each purpose a distinct `why` so rolling for loot leaves the next hit roll unchanged.
 ///
 ///     let luck = grimoire.chance(seed, w.ents.id(r), step, HIT)
 ///     if luck.below(100) < 15 { .. }

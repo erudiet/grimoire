@@ -1,8 +1,8 @@
-// Going over rows with a closure. The quickest way through many of them.
+// Visit matching rows of `Paged` stores in row order.
 //
-// The body gets each entity's row and its values, in row order. It may read and change the system's other
-// stores, but not the ones being gone over, so nobody can be spawned or despawned in it. Use a `Cursor` for
-// that. The `_where` forms also take a filter, as `Cursor.step` does:
+// The callback gets the row and its component values. It can use other stores, too. To spawn, despawn or
+// change which rows belong to the stores you're visiting, use a `Cursor`. The `_where` functions take the
+// same kind of filter as `Cursor.step`.
 //
 //     pub fn drift(mut pos: grimoire.Paged<Pos>, vel: grimoire.Paged<Vel>, asleep: grimoire.Tag) {
 //         grimoire.each2_where(mut pos, vel, { i => ~asleep.bits(i) }) { _r, mut p, v => p.x += v.x }
@@ -33,7 +33,7 @@ namespace grimoire
 @inline(always) pub fn each<A: std.Storable>(mut a: Paged<A>, f: (Row, mut A) -> () from {}) {
     each_where(mut a, { _i => std.u64.MAX }, f)
 }
-/// `each`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each_where<A: std.Storable>(mut a: Paged<A>, want: u64 -> u64, f: (Row, mut A) -> () from {}) {
     let nothing: () = ()
     for p in 0..a.pages.len() {
@@ -46,7 +46,7 @@ namespace grimoire
 @inline(always) pub fn each2<A: std.Storable, B: std.Storable>(mut a: Paged<A>, b: Paged<B>, f: (Row, mut A, B) -> () from {}) {
     each2_where(mut a, b, { _i => std.u64.MAX }, f)
 }
-/// `each2`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each2` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each2_where<A: std.Storable, B: std.Storable>(mut a: Paged<A>, b: Paged<B>, want: u64 -> u64, f: (Row, mut A, B) -> () from {}) {
     let nothing: () = ()
     for p in 0..std.num.min(a.pages.len(), b.pages.len()) {
@@ -59,7 +59,7 @@ namespace grimoire
 @inline(always) pub fn each3<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, f: (Row, mut A, B, C) -> () from {}) {
     each3_where(mut a, b, c, { _i => std.u64.MAX }, f)
 }
-/// `each3`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each3` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each3_where<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, mut A, B, C) -> () from {}) {
     let nothing: () = ()
     for p in 0..std.num.min(std.num.min(a.pages.len(), b.pages.len()), c.pages.len()) {
@@ -72,7 +72,7 @@ namespace grimoire
 @inline(always) pub fn each4<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, d: Paged<D>, f: (Row, mut A, B, C, D) -> () from {}) {
     each4_where(mut a, b, c, d, { _i => std.u64.MAX }, f)
 }
-/// `each4`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each4` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each4_where<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable>(mut a: Paged<A>, b: Paged<B>, c: Paged<C>, d: Paged<D>, want: u64 -> u64, f: (Row, mut A, B, C, D) -> () from {}) {
     let nothing: () = ()
     for p in 0..std.num.min(std.num.min(std.num.min(a.pages.len(), b.pages.len()), c.pages.len()), d.pages.len()) {
@@ -85,7 +85,7 @@ namespace grimoire
 @inline(always) pub fn each2_mut2<A: std.Storable, B: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, f: (Row, mut A, mut B) -> () from {}) {
     each2_mut2_where(mut a, mut b, { _i => std.u64.MAX }, f)
 }
-/// `each2_mut2`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each2_mut2` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each2_mut2_where<A: std.Storable, B: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, want: u64 -> u64, f: (Row, mut A, mut B) -> () from {}) {
     let nothing: () = ()
     for p in 0..std.num.min(a.pages.len(), b.pages.len()) {
@@ -98,7 +98,7 @@ namespace grimoire
 @inline(always) pub fn each3_mut2<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, c: Paged<C>, f: (Row, mut A, mut B, C) -> () from {}) {
     each3_mut2_where(mut a, mut b, c, { _i => std.u64.MAX }, f)
 }
-/// `each3_mut2`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each3_mut2` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each3_mut2_where<A: std.Storable, B: std.Storable, C: std.Storable>(mut a: Paged<A>, mut b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, mut A, mut B, C) -> () from {}) {
     let nothing: () = ()
     for p in 0..std.num.min(std.num.min(a.pages.len(), b.pages.len()), c.pages.len()) {
@@ -111,7 +111,7 @@ namespace grimoire
 @inline(always) pub fn scan<A: std.Storable>(a: Paged<A>, f: (Row, A) -> () from {}) {
     scan_where(a, { _i => std.u64.MAX }, f)
 }
-/// `scan`, for those whose bit is set in what `want` returns for their word.
+/// Runs `scan` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn scan_where<A: std.Storable>(a: Paged<A>, want: u64 -> u64, f: (Row, A) -> () from {}) {
     let nothing: () = ()
     for p in 0..a.pages.len() {
@@ -124,7 +124,7 @@ namespace grimoire
 @inline(always) pub fn scan2<A: std.Storable, B: std.Storable>(a: Paged<A>, b: Paged<B>, f: (Row, A, B) -> () from {}) {
     scan2_where(a, b, { _i => std.u64.MAX }, f)
 }
-/// `scan2`, for those whose bit is set in what `want` returns for their word.
+/// Runs `scan2` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn scan2_where<A: std.Storable, B: std.Storable>(a: Paged<A>, b: Paged<B>, want: u64 -> u64, f: (Row, A, B) -> () from {}) {
     let nothing: () = ()
     for p in 0..std.num.min(a.pages.len(), b.pages.len()) {
@@ -137,7 +137,7 @@ namespace grimoire
 @inline(always) pub fn scan3<A: std.Storable, B: std.Storable, C: std.Storable>(a: Paged<A>, b: Paged<B>, c: Paged<C>, f: (Row, A, B, C) -> () from {}) {
     scan3_where(a, b, c, { _i => std.u64.MAX }, f)
 }
-/// `scan3`, for those whose bit is set in what `want` returns for their word.
+/// Runs `scan3` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn scan3_where<A: std.Storable, B: std.Storable, C: std.Storable>(a: Paged<A>, b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, A, B, C) -> () from {}) {
     let nothing: () = ()
     for p in 0..std.num.min(std.num.min(a.pages.len(), b.pages.len()), c.pages.len()) {

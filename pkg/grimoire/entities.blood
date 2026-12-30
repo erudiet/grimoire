@@ -1,19 +1,18 @@
-// Who is alive, and handles that know when somebody no longer is.
+// Live entities and the handles you can keep after a row changes hands.
 namespace grimoire
 
-/// A handle to an entity, safe to keep for as long as you like. No two entities of a world ever share one,
-/// so once its entity is gone it finds nobody.
+/// A handle you can keep. After despawn, `find` returns `.None` even if another entity takes the row.
 @derive(Copy, Eq, Ord, Hash, Default, bind.Pack)
 pub struct Entity { priv slot: u32 = 0, priv age: u32 = 0 }
 
-/// Finds nobody, in every world.
+/// A handle that never matches a live entity.
 pub const NOBODY: Entity = Entity { slot: 0, age: 0 }
 
 /// The handle as one number, for saves and messages. `Entity.from_bits` turns it back.
 @inline pub fn Entity.bits(e: Entity) -> u64 { e.age.to_u64() << 32 | e.slot.to_u64() }
 @inline pub fn Entity.from_bits(b: u64) -> Entity { Entity { slot: (b & 0xffff_ffff).to_u32(), age: (b >> 32).to_u32() } }
 
-/// Every entity of a world. A world has exactly one, as a field beside its stores.
+/// The live entities and free slots in a world. Give each world one `Entities` field.
 @derive(Default)
 pub struct Entities {
     priv live: Mask = Mask {}
@@ -33,13 +32,13 @@ pub fn Entities.spawn(mut s: Entities) -> Row {
     let _ = s.live.add(r)
     r
 }
-/// The handle to keep for whoever is at a row.
+/// Returns a handle to the entity currently in this row.
 @inline pub fn Entities.id(s: Entities, r: Row) -> Entity { Entity { slot: r.slot, age: s.ages[r.index()] } }
-/// Where an entity is now, or nothing once it is gone.
+/// Returns the entity's row, or `.None` if the entity is gone.
 @inline pub fn Entities.find(s: Entities, e: Entity) -> Option<Row> {
     if e.age & 1 == 1 && e.slot.to_u64() < s.ages.len() && s.ages[e.slot.to_u64()] == e.age { .Some(Row { slot: e.slot }) } else { .None }
 }
-/// Whether anybody lives at a row. Worth asking of a `Row` that was held while others were despawned.
+/// Checks whether the row is occupied. To check for a particular entity, use `find`.
 @inline pub fn Entities.has(s: Entities, r: Row) -> bool { s.live.has(r) }
 
 priv fn Entities.release(mut s: Entities, r: Row) {

@@ -2,7 +2,7 @@
 namespace grimoire
 
 /// One value of `T` for each entity that has one, in pages of 1,024 rows that are allocated when first used.
-/// A row never moves, so adding, removing and spawning are all safe in the middle of a pass.
+/// An entity keeps its row for life. Use a `Cursor` to add or remove components while iterating.
 pub struct Paged<T> { priv mask: Mask = Mask {}, priv pages: Vec<Vec<T>> = [] }
 
 @inline pub fn Paged.has<T>(s: Paged<T>, r: Row) -> bool { s.mask.has(r) }

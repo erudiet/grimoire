@@ -1,4 +1,4 @@
-/// `grimoire_grid`: who is near a place, for worlds made with `grimoire`.
+/// Find nearby entities in a Grimoire world. Choose which floors or maps to search.
 Package {
     name: "grimoire_grid"
     version: "0.4.0"

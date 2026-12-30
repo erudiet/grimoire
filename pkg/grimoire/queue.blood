@@ -1,4 +1,4 @@
-// What happened, for whoever wants to know.
+// Events in the order the game sends them.
 namespace grimoire
 
 /// Events of one kind, in the order they were sent. They stay until the game clears them, usually once a step.
@@ -10,12 +10,12 @@ pub struct Queue<T> {
 }
 pub fn Queue.send<T>(mut s: Queue<T>, move v: T) { s.items.push(move v) }
 pub fn Queue.len<T>(s: Queue<T>) -> u64 { s.items.len() }
-/// Lets go of every event, and keeps the memory. A reader that hadn't reached them misses them.
+/// Clears the queue but keeps its storage. Readers miss any events they haven't read yet.
 pub fn Queue.clear<T>(mut s: Queue<T>) { s.before += s.items.len(); s.items.clear() }
 /// Everything in the queue, to go over or to sort.
 @inline pub fn Queue.all<T>(mut s: Queue<T>) -> [T] { s.items.slice_mut(0, s.items.len()) }
 
-/// How far somebody has read. Each reader gets every event once, also those sent while it reads.
+/// Tracks one reader's place in a queue. Each call to `next` can pick up events sent since the last call.
 @derive(Copy, Default, Data)
 pub struct Reader { priv at: u64 = 0 }
 @inline pub fn Reader.next<T: std.Storable>(mut c: Reader, s: Queue<T>) -> Option<view T> {

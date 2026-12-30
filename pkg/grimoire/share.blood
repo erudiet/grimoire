@@ -1,14 +1,16 @@
-// Several threads on one system, or several systems at once, with the same outcome every time.
+// Split a pass across workers or run independent systems together.
 //
-// `share` takes a store's pages out and gives them back when the block ends. In between, the system hands them to
-// `par_for_chunks_mut`, and each worker goes over its own pages. Nobody can write to anything else: the compiler
-// refuses it. What a worker finds goes into the `out` of the page it found it on, and `share` returns those in the
-// order of the pages. So it doesn't matter how many threads there are or who is done first.
+// Only `Paged` stores can be split this way. Pass the pages from `share` to `par_for_chunks_mut`.
+// Workers can read other stores, but each worker updates only its own pages. Collect results in each
+// page's `out`. Once the workers finish, `share` restores the pages and returns their results in page order.
 //
-//     pub fn age(mut shot: grimoire.Paged<Shot>, wind: grimoire.Paged<Wind>) -> Vec<Vec<grimoire.Row>> needs { std.tasks.Tasks } {
+//     pub fn age(mut shot: grimoire.Paged<Shot>, wind: grimoire.Paged<Wind>)
+//         -> Vec<Vec<grimoire.Row>> needs { std.tasks.Tasks } {
 //         grimoire.share<Shot, Vec<grimoire.Row>>(mut shot) { mut parts =>
 //             std.tasks.par_for_chunks_mut(mut parts, grimoire.CHUNK) { _i, mut mine =>
-//                 grimoire.each2_in(mut mine, wind) { r, mut s, w, mut out => s.left -= w.age; if s.left == 0 { out.push(r) } }
+//                 grimoire.each2_in(mut mine, wind) { r, mut s, w, mut out =>
+//                     s.left -= w.age; if s.left == 0 { out.push(r) }
+//                 }
 //             }
 //         }
 //     }
@@ -16,10 +18,10 @@
 // The loop has to be written out, because Blood lets a worker use a block only where it is written.
 namespace grimoire
 
-/// Pages a worker takes at a time. Fewer entities than fit in this many are done by one thread.
+/// How many pages to give each worker at a time with `par_for_chunks_mut`.
 pub const CHUNK: u64 = 4
 
-/// One page of a store or two, while a worker has it, and what the worker has to say about it.
+/// One worker's page from one or two stores, with `out` for that page's results.
 pub struct Part<A, B, O> {
     priv p: u64
     priv ma: [u64; 16]
@@ -48,7 +50,7 @@ priv fn pages_back<A: std.Storable, O: std.Storable>(mut a: Paged<A>, move parts
     for x in move parts { let Part { p, a: page, out, .. } = move x; a.pages[p] = move page; outs.push(move out) }
     outs
 }
-/// Shares out the pages of `a` and `b` together, where both have one. Use `each2_mut2_in` and `each3_mut2_in`.
+/// Pairs pages present in both `a` and `b` so workers can update both. Use `each2_mut2_in` or `each3_mut2_in`.
 @inline(always) pub fn share2<A: std.Storable, B: std.Storable, O: Default + std.Storable>(mut a: Paged<A>, mut b: Paged<B>, work: (mut Vec<Part<A, B, O>>) -> () from {}) -> Vec<O> {
     let parts = pages_out2<A, B, O>(mut a, mut b)
     work(mut parts)
@@ -82,7 +84,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn each_in<A: std.Storable, O: std.Storable>(mut parts: [Part<A, (), O>], f: (Row, mut A, mut O) -> () from {}) {
     each_where_in(mut parts, { _i => std.u64.MAX }, f)
 }
-/// `each_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each_where_in<A: std.Storable, O: std.Storable>(mut parts: [Part<A, (), O>], want: u64 -> u64, f: (Row, mut A, mut O) -> () from {}) {
     for k in 0..parts.len() { each_part(mut parts[k], want, f) }
 }
@@ -94,7 +96,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn each2_in<A: std.Storable, B: std.Storable, O: std.Storable>(mut parts: [Part<A, (), O>], b: Paged<B>, f: (Row, mut A, B, mut O) -> () from {}) {
     each2_where_in(mut parts, b, { _i => std.u64.MAX }, f)
 }
-/// `each2_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each2_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each2_where_in<A: std.Storable, B: std.Storable, O: std.Storable>(mut parts: [Part<A, (), O>], b: Paged<B>, want: u64 -> u64, f: (Row, mut A, B, mut O) -> () from {}) {
     for k in 0..parts.len() { each2_part(mut parts[k], b, want, f) }
 }
@@ -107,7 +109,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn each3_in<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(mut parts: [Part<A, (), O>], b: Paged<B>, c: Paged<C>, f: (Row, mut A, B, C, mut O) -> () from {}) {
     each3_where_in(mut parts, b, c, { _i => std.u64.MAX }, f)
 }
-/// `each3_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each3_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each3_where_in<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(mut parts: [Part<A, (), O>], b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, mut A, B, C, mut O) -> () from {}) {
     for k in 0..parts.len() { each3_part(mut parts[k], b, c, want, f) }
 }
@@ -120,7 +122,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn each4_in<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable, O: std.Storable>(mut parts: [Part<A, (), O>], b: Paged<B>, c: Paged<C>, d: Paged<D>, f: (Row, mut A, B, C, D, mut O) -> () from {}) {
     each4_where_in(mut parts, b, c, d, { _i => std.u64.MAX }, f)
 }
-/// `each4_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each4_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each4_where_in<A: std.Storable, B: std.Storable, C: std.Storable, D: std.Storable, O: std.Storable>(mut parts: [Part<A, (), O>], b: Paged<B>, c: Paged<C>, d: Paged<D>, want: u64 -> u64, f: (Row, mut A, B, C, D, mut O) -> () from {}) {
     for k in 0..parts.len() { each4_part(mut parts[k], b, c, d, want, f) }
 }
@@ -133,7 +135,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn each2_mut2_in<A: std.Storable, B: std.Storable, O: std.Storable>(mut parts: [Part<A, B, O>], f: (Row, mut A, mut B, mut O) -> () from {}) {
     each2_mut2_where_in(mut parts, { _i => std.u64.MAX }, f)
 }
-/// `each2_mut2_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each2_mut2_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each2_mut2_where_in<A: std.Storable, B: std.Storable, O: std.Storable>(mut parts: [Part<A, B, O>], want: u64 -> u64, f: (Row, mut A, mut B, mut O) -> () from {}) {
     for k in 0..parts.len() { each2_mut2_part(mut parts[k], want, f) }
 }
@@ -145,7 +147,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn each3_mut2_in<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(mut parts: [Part<A, B, O>], c: Paged<C>, f: (Row, mut A, mut B, C, mut O) -> () from {}) {
     each3_mut2_where_in(mut parts, c, { _i => std.u64.MAX }, f)
 }
-/// `each3_mut2_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `each3_mut2_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn each3_mut2_where_in<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(mut parts: [Part<A, B, O>], c: Paged<C>, want: u64 -> u64, f: (Row, mut A, mut B, C, mut O) -> () from {}) {
     for k in 0..parts.len() { each3_mut2_part(mut parts[k], c, want, f) }
 }
@@ -158,7 +160,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn scan_in<A: std.Storable, O: std.Storable>(mut parts: [Part<(), (), O>], a: Paged<A>, f: (Row, A, mut O) -> () from {}) {
     scan_where_in(mut parts, a, { _i => std.u64.MAX }, f)
 }
-/// `scan_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `scan_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn scan_where_in<A: std.Storable, O: std.Storable>(mut parts: [Part<(), (), O>], a: Paged<A>, want: u64 -> u64, f: (Row, A, mut O) -> () from {}) {
     for k in 0..parts.len() { scan_part(mut parts[k], a, want, f) }
 }
@@ -171,7 +173,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn scan2_in<A: std.Storable, B: std.Storable, O: std.Storable>(mut parts: [Part<(), (), O>], a: Paged<A>, b: Paged<B>, f: (Row, A, B, mut O) -> () from {}) {
     scan2_where_in(mut parts, a, b, { _i => std.u64.MAX }, f)
 }
-/// `scan2_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `scan2_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn scan2_where_in<A: std.Storable, B: std.Storable, O: std.Storable>(mut parts: [Part<(), (), O>], a: Paged<A>, b: Paged<B>, want: u64 -> u64, f: (Row, A, B, mut O) -> () from {}) {
     for k in 0..parts.len() { scan2_part(mut parts[k], a, b, want, f) }
 }
@@ -184,7 +186,7 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 @inline(always) pub fn scan3_in<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(mut parts: [Part<(), (), O>], a: Paged<A>, b: Paged<B>, c: Paged<C>, f: (Row, A, B, C, mut O) -> () from {}) {
     scan3_where_in(mut parts, a, b, c, { _i => std.u64.MAX }, f)
 }
-/// `scan3_in`, for those whose bit is set in what `want` returns for their word.
+/// Runs `scan3_in` only on rows selected by the bit mask from `want`.
 @inline(always) pub fn scan3_where_in<A: std.Storable, B: std.Storable, C: std.Storable, O: std.Storable>(mut parts: [Part<(), (), O>], a: Paged<A>, b: Paged<B>, c: Paged<C>, want: u64 -> u64, f: (Row, A, B, C, mut O) -> () from {}) {
     for k in 0..parts.len() { scan3_part(mut parts[k], a, b, c, want, f) }
 }
@@ -195,8 +197,8 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
 
 /// One of two systems, with what it may change.
 pub struct Job2<A, B> { priv nr: u64, priv a: A, priv b: B }
-/// Runs two systems at once, each with a store or group of its own to change. All may read any other store. The
-/// systems themselves are written in `job2`:
+/// Prepares two systems to run in parallel. Give each a separate store or group to change. Both can read
+/// other stores. Pass the two functions to `job2` inside the worker.
 ///
 ///     grimoire.together2(mut pos, mut health) { mut jobs =>
 ///         std.tasks.par_for_chunks_mut(mut jobs, 1) { _i, mut mine =>

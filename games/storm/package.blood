@@ -1,4 +1,4 @@
-/// A bullet storm: 100,000 short-lived entities with few components and no grid.
+/// Ships fire rings of bullets. Workers check for hits in parallel across up to 100,000 bullets.
 Package {
     name: "storm"
     entry: "storm.main"

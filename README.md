@@ -1,12 +1,76 @@
-# Grimoire
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/grimoire-night.png">
+  <img src="docs/art/grimoire-day.png" width="100%" alt="Grimoire — entity component system">
+</picture>
 
-An entity component system for games written in [Blood](https://github.com/anomalyco/blood).
+**Grimoire** lets you write one movement rule for a whole pack of wolves.
+Stun one wolf and the rule skips it while the others close in. When the stun
+wears off, the wolf joins the chase again.
 
-It is early. It needs Blood 0.0.28.
+Grimoire is an entity component system (ECS) for [Blood](https://github.com/anomalyco/blood).
+Your world is a struct. Each rule is a function. You call them in the order
+you want, with no scheduler or registry to set up.
 
-## A world
+An archetype ECS keeps a table for each combination of components. Grimoire gives
+each component its own store. A wolf keeps the same row number across stores
+for as long as it lives. Adding the `stunned` tag sets a bit. Its position,
+velocity and health stay where they are.
 
-A world is a struct of your own. Each component gets a store, and a feature can bring its stores as a group.
+[Get started](#get-started) · [Choose a store](#choose-a-store) · [Write a system](#write-a-system) · [Save and undo](#save-and-undo) · [Threads](#threads) · [Speed](#speed) · [Example games](#example-games)
+
+## Get started
+
+You need Blood 0.0.28. Run this in your game's folder.
+
+```sh
+blood pkg add github:erudiet/grimoire@v0.4.0 --path pkg/grimoire
+```
+
+This complete program gives three entities a position and a velocity. Each step,
+`drift` adds velocity to position. After ten steps the program prints their x coordinates.
+
+```blood
+namespace hello
+
+@derive(Copy, Default) pub struct Vec2 { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+@derive(grimoire.Store, Default)
+pub struct World {
+    pub ents: grimoire.Entities
+    pub pos: grimoire.Paged<Vec2>
+    pub vel: grimoire.Paged<Vec2>
+}
+
+pub fn drift(mut pos: grimoire.Paged<Vec2>, vel: grimoire.Paged<Vec2>) {
+    grimoire.each2(mut pos, vel) { _r, mut p, v => p.x += v.x; p.y += v.y }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w: World = Default.default()
+    for i in 0..3u64 {
+        let r = w.ents.spawn()
+        w.pos.put(r, Vec2 {})
+        w.vel.put(r, Vec2 { x: i.to_f32() })
+    }
+    for _ in 0..10 { drift(mut w.pos, w.vel) }
+    let at = grimoire.Cursor.new()
+    while at.next(w.pos) is .Some(r) { std.sys.Stdio.write_out("${w.pos.get(r).x}\n")? }
+}
+```
+
+The first entity stays put. You should see `0.0`, `10.0` and `20.0`, each on its own line.
+
+For the examples that follow, add [the grid](#find-nearby-entities) as well.
+
+```sh
+blood pkg add github:erudiet/grimoire@v0.4.0 --path pkg/grimoire_grid
+```
+
+## Build a world
+
+A wolf is an **entity**. Its position, velocity and health are **components**.
+Give each component a field in your world. You can group related stores in a struct
+of their own, as `Combat` does here.
 
 ```blood
 namespace game
@@ -36,33 +100,47 @@ pub fn spawn_wolf(mut w: World, at: Vec2) -> grimoire.Entity {
 }
 ```
 
-| Store | Use it for |
-|---|---|
-| `Paged<T>` | Most components |
-| `Packed<T>` | Values that few entities have, or that are large |
-| `Tag` | A yes or no |
-| `Res<T>` | One value for the whole world |
-| `Tracked<T>` | Values whose changes somebody wants to know about |
-| `Links<T, R>` | Who has to do with whom |
-| `Timer` | Something that happens later |
-| `Queue<T>` | Events |
-| `Index<K>` | Finding an entity by a name or number of your own |
-| `Grid` | Who is near. In its own package, `grimoire_grid` |
+## Choose a store
 
-## Systems
+Start with `Paged` for values and `Tag` for yes or no.
 
-A system is a function that takes the stores it uses. The compiler refuses a write to any store that isn't marked `mut`.
+| Store | What it holds | In a game |
+| --- | --- | --- |
+| `Paged<T>` | A value per entity, in pages | Where is each wolf? |
+| `Packed<T>` | Large or rare components, stored side by side | What's in each chest? |
+| `Tag` | One bit per row | Which wolves are stunned? |
+| `Res<T>` | One value for the whole world | What day is it? |
+| [`Tracked<T>`](#track-changes) | A value and its last write number | Which health bars need redrawing? |
+| [`Links<T, R>`](#link-entities) | A value for each link between entities | Who's angry at whom, and how much? |
+| [`Timer`](#time-events-and-chance) | A deadline per entity | When does the stun wear off? |
+| [`Queue<T>`](#time-events-and-chance) | Events in the order you send them | Which blows landed this step? |
+| `Index<K>` | A unique key of your choice per entity | Which door is the north gate? |
+| [`Grid`](#find-nearby-entities) | Positions on layers, in `grimoire_grid` | Who can hear a shout on this floor? |
+
+## Write a system
+
+A **system** is a function that works on a set of components. Pass it the stores it
+needs. Blood only lets it write to the ones you mark `mut`.
+
+Here the movement system reads velocity and changes position. The filter
+`~stunned.bits(i)` leaves out the stunned wolves.
 
 ```blood
-/// Moves everybody who isn't stunned.
+/// Move entities that have both position and velocity, unless they're stunned.
 pub fn drift(mut pos: grimoire.Paged<Vec2>, vel: grimoire.Paged<Vec2>, stunned: grimoire.Tag) {
     grimoire.each2_where(mut pos, vel, { i => ~stunned.bits(i) }) { _r, mut p, v => p.x += v.x; p.y += v.y }
 }
 ```
 
-The filter answers for 64 entities at a time, one bit each. `&`, `|` and `& ~` mean and, or and without.
+The filter covers 64 rows at a time, one bit per row. Combine filters with `&`
+for "and", `|` for "or" and `& ~` for "without".
 
-The body can also use the system's other stores, but not the ones it is going over. When a rule spawns, despawns or changes who has what, use a cursor. Its body may do anything to the world. It still visits whoever joins ahead of it, and skips whoever left.
+### Spawn and despawn during a loop
+
+When a wolf dies, leave a gravestone where it fell. That means removing one
+entity and creating another. The `each` functions borrow their stores for the
+whole loop. A `Cursor` releases them between calls, so you can change the world
+inside the loop.
 
 ```blood
 pub fn bury(mut w: World) {
@@ -83,9 +161,19 @@ pub fn step(mut w: World) {
 }
 ```
 
-## Entities and rows
+`next2` visits rows with both health and position, in row order. It picks up new
+matches ahead of the cursor and skips rows that no longer match. The stone has
+a position but no health, so `bury` leaves it alone.
 
-An `Entity` is a handle to keep. A `Row` is where that entity is right now, and it is what stores take. `find` turns one into the other, and finds nobody once the entity is gone, even if its slot is in use again.
+You decide when each system runs. In `step`, movement comes before burial.
+
+### Remember a target
+
+An arrow is in flight when the wolf dies. By the time it lands, the gravestone
+may have taken the wolf's row.
+
+Keep an `Entity` for the target. Call `find` when you need a `Row` to access its
+components. If the wolf is gone, `find` returns `.None`, even if the row is in use again.
 
 ```blood
 pub fn hurt(mut w: World, target: grimoire.Entity, by: u32) {
@@ -95,11 +183,14 @@ pub fn hurt(mut w: World, target: grimoire.Entity, by: u32) {
 }
 ```
 
-Don't keep a `Row` past the step you got it in. Only the `Entity` knows when somebody else has moved in.
+Use a `Row` only while you know the entity is still alive. A row can change hands
+in the same step.
 
-## Links
+## Link entities
 
-A link goes from one entity to another and carries a value. When either end is despawned, the link is gone too, so a link never leads to whoever gets the slot next. With `Bound`, the source also ends when its target does. With `Loose`, it lives on.
+A monster can be angry at several players. Give each player a score on a link
+from the monster. Use `each_from` to see who the monster is angry at, or `each_to`
+to find all the monsters angry at one player.
 
 ```blood
 @derive(Copy, Default) pub struct Blow { pub on: grimoire.Entity = grimoire.NOBODY, pub harm: u32 = 0 }
@@ -118,7 +209,7 @@ pub struct Arena {
     pub places: grimoire_grid.Grid
 }
 
-/// The one a monster is angriest at.
+/// Pick the target with the highest positive anger score.
 pub fn foe(anger: grimoire.Links<u32, grimoire.Loose>, monster: grimoire.Row) -> Option<grimoire.Row> {
     let worst: u32 = 0
     let who: Option<grimoire.Row> = .None
@@ -127,11 +218,16 @@ pub fn foe(anger: grimoire.Links<u32, grimoire.Loose>, monster: grimoire.Row) ->
 }
 ```
 
-`each_to` goes the other way: everybody who is angry at somebody.
+Despawning either end removes the link. The rule on the link decides what
+happens to the source when the target goes away.
+
+- With `Loose`, the monster survives the loss of its target.
+- With `Bound`, the source goes too. In `worn_by`, a suit of armour disappears with its wearer.
 
 ## Time, events and chance
 
-A timer counts whatever your game counts, as long as it only goes up. Setting it again replaces it. Events wait in a queue until you clear it, and each reader gets every event once. `chance` rolls for one entity, step and purpose, so a new roll in one rule never changes the outcome of another.
+A blow lands. It might do double damage. Either way, it stuns the target for
+20 steps. Another blow resets the timer.
 
 ```blood
 pub fn wake(mut w: Arena, now: u64) {
@@ -153,12 +249,22 @@ pub fn land_blows(mut w: Arena, seed: u64, now: u64) {
 }
 ```
 
-## Changes
+- **Events.** Each `Reader` keeps its own place in the queue. Clear the queue
+  after all readers have finished, or they'll miss unread events.
+- **Timers.** Use steps, turns or any clock that only moves forwards. `next_due`
+  removes each timer as it fires, so you can set it again in the loop.
+- **Chance.** Give each kind of roll its own number, such as `CRIT`. A roll for
+  loot then leaves the critical hit roll alone. Here, blows to the same target
+  in the same step get the same roll.
 
-`Tracked` numbers every write. Keep the number you were at, and ask later what changed since. Every player can have a number of their own.
+## Track changes
+
+Which health bars need redrawing? A `Tracked` store gives each write a number.
+Pass the number `news` returned last time to get just the health values written
+since then. Each player can keep a separate number.
 
 ```blood
-/// Whose health changed since `seen`, and the number to ask with next time.
+/// Append health updates since `seen` and return the number to use next time.
 pub fn news(w: Arena, seen: u64, mut out: Vec<(grimoire.Entity, u32)>) -> u64 {
     let at = grimoire.Cursor.new()
     while (at.step(w.health.words()) { i => w.health.changed(i, seen) }) is .Some(r) { out.push((w.ents.id(r), w.health.get(r))) }
@@ -166,11 +272,16 @@ pub fn news(w: Arena, seen: u64, mut out: Vec<(grimoire.Entity, u32)>) -> u64 {
 }
 ```
 
-`lost` finds the rows whose value is gone. A slot may have a new owner by then, so whoever keeps track of others should remember their `Entity`.
+`lost` finds rows where a value was removed and hasn't been replaced. Keep the
+`Entity` alongside each health bar so you know whose bar to remove if a row gets reused.
 
-## Who is near
+## Find nearby entities
 
-`Grid` puts entities on whole-numbered places in layers. A search names the layers it looks in, so a floor, another map or a private copy of a room stays out of sight until you ask for it.
+`Grid` uses whole numbers for coordinates. You decide whether a unit is a tile,
+a metre or a pixel. Give each floor a layer and choose which layers to search.
+
+Here a shout reaches 12 units along each axis on the speaker's floor. The search
+covers a square and includes the speaker.
 
 ```blood
 pub fn shout(w: Arena, from: grimoire.Row, mut heard: Vec<grimoire.Row>) {
@@ -179,9 +290,13 @@ pub fn shout(w: Arena, from: grimoire.Row, mut heard: Vec<grimoire.Row>) {
 }
 ```
 
-## Saving, undo and comparing
+## Save and undo
 
-A snapshot is a whole world in one value. Derive `grimoire.Save` on the world and its groups, and `grimoire.Data` on the types in them. Then you can write it to a file, go back to it as often as you like, or compare two worlds by one number.
+Take a snapshot before a player gives an order. To undo the order, load the
+snapshot. You can load it again to try a different move, or write its bytes to a file.
+
+Derive `grimoire.Save` on your world and its groups of stores. Derive `grimoire.Data`
+on your own component types. Wrap anything you rebuild each step in `Unsaved`.
 
 ```blood
 @derive(grimoire.Data, Default) pub struct House { pub rooms: u32 = 1, pub owner: grimoire.Entity = grimoire.NOBODY }
@@ -191,7 +306,7 @@ pub struct Town {
     pub ents: grimoire.Entities
     pub houses: grimoire.Paged<House>
     pub day: grimoire.Res<u64>
-    /// Worked out again every step, so it isn't saved.
+    /// Rebuild the noise queue each step. Leave it out of saves.
     pub noise: grimoire.Unsaved<grimoire.Queue<u32>>
 }
 pub const VERSION: u64 = 2
@@ -210,16 +325,25 @@ pub fn load(bytes: [u8]) -> Town fails { grimoire.SaveError } {
 pub fn same(a: Town, b: Town) -> bool { grimoire.digest(a) == grimoire.digest(b) }
 ```
 
-Snapshots go by the names of stores and fields. A new store or field starts with its default, and changing `Paged` to `Packed` needs nothing. When a store or field is gone, or its type has changed, `load` fails and names it, so nothing is lost in silence. `rename`, `forget` and `fill` deal with those.
+Snapshots match stores and component fields by name. New ones start with their
+defaults. You can switch between `Paged` and `Packed` without converting old saves.
 
-A loaded world goes on exactly as the original would have, and a snapshot has the same bytes on every machine. Damaged and forged files are refused.
+If a name disappears or a type changes, `load` reports which one. Before loading,
+use `rename` for a new name or `forget` to discard old data. To change a type, use
+`fill` to read the old store, load the rest of the world, then convert the values.
+
+`Snapshot.open` checks the file format and checksum. Loading also checks that
+component rows belong to live entities. Use `digest` to compare saved state, as
+the [turn-based battle](games/tactics/) does after each order.
 
 ## Threads
 
-`share` splits a store's pages over the threads, and each thread changes its own. They can read any other store. Whatever a thread wants to tell goes in `out`, and `share` returns those in row order. So the outcome is the same with one thread, with twelve, and in Wasm, which has one.
+Only `Paged` stores can be split across threads. Here each worker reads `heat`,
+updates its own pages of `health` and records rows with no health left in `out`.
+`share` returns one result per page, in page order, whichever worker finishes first.
 
 ```blood
-/// Everybody burns, and those who are out of health come back in row order.
+/// Apply heat damage and collect rows with no health left, one list per page.
 pub fn burn(mut health: grimoire.Paged<u32>, heat: grimoire.Paged<u32>) -> Vec<Vec<grimoire.Row>> needs { std.tasks.Tasks } {
     grimoire.share<u32, Vec<grimoire.Row>>(mut health) { mut parts =>
         std.tasks.par_for_chunks_mut(mut parts, grimoire.CHUNK) { _i, mut mine =>
@@ -232,9 +356,13 @@ pub fn burn(mut health: grimoire.Paged<u32>, heat: grimoire.Paged<u32>) -> Vec<V
 }
 ```
 
-`share2` shares two stores, for the passes that change both. `survey` changes nothing and only looks. Every pass has a form for it: `each` becomes `each_in`, `scan2_where` becomes `scan2_where_in`.
+Use `share2` to update two stores together, or `survey` to read without changing
+any stores. Inside the worker, use the `_in` forms of the usual functions.
+For example, `each` becomes `each_in` and `scan2_where` becomes `scan2_where_in`.
 
-`together2` to `together4` run whole systems at once, each with a store or group of its own to change:
+You can also run whole systems together with `together2` through `together4`.
+Give each its own store or group to change. Here one system moves the pack
+while another heals it.
 
 ```blood
 pub fn heal(mut health: grimoire.Paged<u32>) { grimoire.each(mut health) { _r, mut h => h += 1 } }
@@ -248,18 +376,69 @@ pub fn move_and_heal(mut pos: grimoire.Paged<Vec2>, mut health: grimoire.Paged<u
 }
 ```
 
-Handing out the work takes time too. A system that needs less than about 30 microseconds gains nothing, so measure before you share it. Start the game inside `provide { std.tasks.PoolTasks } { .. }`, and set `BLOOD_THREADS` to try another number of threads.
+Run the game inside `provide { std.tasks.PoolTasks } { .. }` and set `BLOOD_THREADS`
+to try different thread counts. Splitting up work takes time. In our tests, systems
+that took less than about 30 microseconds saw no gain. Measure yours before splitting it.
 
-## Working on it
+We got identical results with 1, 2, 3, 4, 8 and 12 threads. The Wasm build also
+matched the native build. We haven't checked other processors.
+
+## Speed
+
+In this benchmark, Grimoire was faster at looking up individual entities and
+adding or removing components. Tables were faster at moving a whole group,
+especially when only a few entities had both position and velocity.
+
+Times are in nanoseconds per matching entity. The column headings give the
+total number of entities in the world.
+
+| Operation | Tables, 100,000 | Grimoire, 100,000 | Tables, 1,000,000 | Grimoire, 1,000,000 |
+| --- | --- | --- | --- | --- |
+| Look up a random entity by handle and move it | 3.4 | **2.5** | 21 | **14** |
+| Add or remove a component | 7.1 | **1.8** | 8.8 | **1.9** |
+| Add velocity to position, all match | **0.24** | 0.28 | **0.25** | 0.55 |
+| Add velocity to position, about 1 in 4 match | **0.26** | 1.4 | **0.27** | 2.3 |
+| Add velocity to position, 1 in 10 match | **0.24** | 1.8 | **0.25** | 3.6 |
+
+We measured on one thread of an M4 Pro against a [small table store](bench/tables.blood)
+built for this comparison. Each time is the best of several runs. The surrounding
+code affects how Blood inlines a loop. The third row has taken up to 1.1 ns in
+our programs. [Run the benchmark](#example-games) and measure your own game.
+
+In the [bullet storm](games/storm/), about 92,000 entities are alive at once.
+Each step, 1,000 bullets spawn and about as many disappear. The median step took
+0.52 ms on one thread and 0.28 ms on four. A save was 2 MB. The best times were
+1.3 ms to save and 2.9 ms to load.
+
+## Is it for your game?
+
+Grimoire suits games where you often look up individual entities or change which
+components they have. If most of your systems visit a small, scattered fraction
+of several hundred thousand entities, tables may suit your game better.
+
+You define component types at compile time. Mods can't add new types while the
+game runs. Grimoire has no editor or networking. Both library packages declare
+no capabilities and use no unsafe code. Blood changes often, so each release of
+Grimoire specifies the version it needs.
+
+## Example games
+
+- In the [bullet storm](games/storm/), ships fire rings of bullets. Workers check
+  for hits in parallel. The game applies them in row order.
+- In the [turn-based battle](games/tactics/), units take blows for their allies.
+  The game runs two copies of each battle. It undoes and replays
+  orders in one copy and checks that the worlds still match.
+
+Run the games, tests and benchmarks from the root of this checkout.
 
 ```sh
-blood test                            # tests, for both packages and both games
-blood run --release bench.main        # against tables, and the cost of everything else
-blood run --release bench.threads.main  # one thread against all of them
-blood run --release storm.main        # the bullet storm, which must come out the same with any BLOOD_THREADS
-blood run --release tactics.main      # battles with undo, in two worlds that must stay the same
+blood test                               # test both packages and both games
+blood run --release bench.main           # compare stores with tables
+blood run --release bench.threads.main   # compare one thread with the worker pool
+blood run --release storm.main           # time the storm and print its digest
+blood run --release tactics.main         # check each order against a replay with undo
 ```
 
 ## Licence
 
-[MIT](LICENSE)
+MIT. See [LICENSE](LICENSE).

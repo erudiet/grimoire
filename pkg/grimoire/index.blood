@@ -1,18 +1,17 @@
 // Finding an entity by a name or number of your own.
 namespace grimoire
 
-/// Gives entities a key each, and finds them by it. No two have the same key. For what a save, a map or another
-/// program calls somebody, since an `Entity` means nothing outside the world it is from.
+/// Looks up an entity by a unique key, such as a door name in a map file. Each entity can have one key per index.
 pub struct Index<K: Discard> {
     priv keys: Packed<K> = Packed<K> {}
     priv rows: Map<K, Row> = Map.new()
 }
-/// Who has a key, if anybody does.
+/// Returns the row for this key, if any.
 pub fn Index.find<K: Eq + Hash + std.Storable>(s: Index<K>, k: K) -> Option<Row> { if s.rows.get_view(k) is .Some(r) { .Some(r.to_owned()) } else { .None } }
 @inline pub fn Index.has<K>(s: Index<K>, r: Row) -> bool { s.keys.has(r) }
 /// Lends an entity's key, if it has one.
 @inline pub fn Index.key<K: std.Storable>(s: Index<K>, r: Row) -> Option<view K> { s.keys.get_view(r) }
-/// Gives an entity a key, in place of any it had. Changes nothing and answers no when somebody else has it.
+/// Replaces the entity's key. If another entity owns the new key, returns `false` and leaves both keys alone.
 pub fn Index.put<K: Clone + Eq + Hash + std.Storable>(mut s: Index<K>, r: Row, move k: K) -> bool {
     if s.find(k) is .Some(who) { return who == r }
     let _ = s.drop(r)

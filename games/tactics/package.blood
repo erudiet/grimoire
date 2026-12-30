@@ -1,4 +1,4 @@
-/// A turn-based battle: few entities, no clock, and undo through snapshots.
+/// A turn-based battle on a board. Each order takes a snapshot so you can undo it.
 Package {
     name: "tactics"
     entry: "tactics.main"

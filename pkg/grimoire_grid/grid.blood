@@ -1,11 +1,10 @@
-// Where entities are, and who is near.
+// Find nearby entities on the layers you choose.
 namespace grimoire_grid
 
-/// A place. The game says how large one unit is: a tile, a metre or eight pixels. Searches are quickest when
-/// they reach about 16 units.
+/// A position on one layer. Choose a unit such as a tile, a metre or eight pixels. Each grid cell spans
+/// 16 units along each axis. Both `x` and `y` must lie between `LOW` and `HIGH`, inclusive.
 ///
-/// Whoever is in another layer is somewhere else altogether: another floor, another map, or a copy of a place
-/// that only some may enter. `x` and `y` go from `LOW` to `HIGH`.
+/// Use layers for separate floors, maps or copies of a room. Searches only visit the layers you name.
 @derive(Copy, Eq, Default, grimoire.Data)
 pub struct Spot { pub layer: u32 = 0, pub x: i32 = 0, pub y: i32 = 0 }
 pub const LOW: i32 = -524_288
@@ -18,7 +17,7 @@ priv struct Cell { layer: u32 = 0, key: u64 = 0, who: Vec<There> = [] }
 /// Which cell somebody is in, and where in its list.
 @derive(Copy, Default) priv struct Seat { cell: u32 = 0, at: u32 = 0 }
 
-/// The place of each entity that has one, and a quick answer to who is near. Any number may share a place.
+/// Stores positions and finds nearby entities. Several entities can share a spot.
 @derive(Default)
 pub struct Grid {
     priv seats: grimoire.Paged<Seat>
@@ -39,7 +38,7 @@ pub fn Grid.get(g: Grid, r: grimoire.Row) -> Option<Spot> {
     let t = g.cells[s.cell.to_u64()].who[s.at.to_u64()]
     .Some(Spot { layer: g.cells[s.cell.to_u64()].layer, x: t.x, y: t.y })
 }
-/// Whether a place is within reach of the grid.
+/// Whether both coordinates are within the grid's bounds.
 @inline pub fn in_world(s: Spot) -> bool { s.x >= LOW && s.x <= HIGH && s.y >= LOW && s.y <= HIGH }
 /// Puts an entity somewhere, or moves it there.
 pub fn Grid.put(mut g: Grid, r: grimoire.Row, to: Spot) requires in_world(to) {
@@ -113,8 +112,8 @@ priv fn named_before(layers: [u32], k: u64) -> bool {
 priv fn gather(who: [There], x0: i32, y0: i32, x1: i32, y1: i32, mut out: Vec<grimoire.Row>) {
     for t in who { if t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1 { out.push(t.row) } }
 }
-/// Finds everybody at most `reach` away along each axis, so in a square. `at.layer` is not looked in unless it
-/// is among `layers`: name what whoever is looking may see.
+/// Finds entities within `reach` of `at` along each axis, a square. Include `at.layer` in `layers` to search
+/// that layer. Results replace the contents of `out` in row order.
 pub fn Grid.around(g: Grid, layers: [u32], at: Spot, reach: u32, mut out: Vec<grimoire.Row>) {
     let (x, y, d) = (at.x.to_i64(), at.y.to_i64(), reach.to_i64())
     g.within(layers, narrow(x - d), narrow(y - d), narrow(x + d), narrow(y + d), mut out)

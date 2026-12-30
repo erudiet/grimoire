@@ -1,14 +1,14 @@
-// A store that knows what changed, for sending changes to players and for reacting to them.
+// Track writes so each reader can ask what changed since it last checked.
 namespace grimoire
 
-/// Like `Paged`, but every write takes the next number of the store and leaves it on the row. Whoever wants to
-/// know what changed keeps the number the store was at when it last looked:
+/// A `Paged` store that numbers writes and records the last write to each row. Keep the result of `now()`
+/// to find changes since your last query.
 ///
 ///     let at = grimoire.Cursor.new()
 ///     while (at.step(w.pos.words()) { i => w.pos.changed(i, seen) }) is .Some(r) { .. }
 ///     seen = w.pos.now()
 ///
-/// Any number can look this way, each at its own pace, and nobody has to be told when they are done.
+/// Each reader can keep its own `seen` value and check for changes at its own pace.
 pub struct Tracked<T> {
     priv rows: Paged<T> = Paged<T> {}
     /// The number of each row's last write. Taking a value away is a write.
@@ -17,7 +17,7 @@ pub struct Tracked<T> {
     priv newest: Vec<u64> = []
     priv now: u64 = 0
 }
-/// The number of the last write. Everything up to now has been seen by whoever keeps it.
+/// The most recent write number, or zero before the first write.
 @inline pub fn Tracked.now<T>(s: Tracked<T>) -> u64 { s.now }
 /// The values without their marks, to read in a query.
 @inline pub fn Tracked.rows<T>(s: Tracked<T>) -> view Paged<T> { s.rows }
@@ -52,7 +52,7 @@ priv fn Tracked.room<T>(mut s: Tracked<T>, r: Row) {
     s.mark(r)
     true
 }
-/// Changes an entity's value in place, and counts it as changed only when the body answers yes.
+/// Edits the value in place. Return `true` from the callback to record the write.
 @inline pub fn Tracked.edit_if<T: std.Storable>(mut s: Tracked<T>, r: Row, f: (mut T) -> bool from {}) -> bool {
     let did = false
     let _ = s.rows.edit(r) { mut v => did = f(mut v) }

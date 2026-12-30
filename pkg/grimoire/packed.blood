@@ -1,8 +1,8 @@
-// The store for values few entities have, or that are large.
+// Storage for large components or components that few entities have.
 namespace grimoire
 
-/// One value of `T` for each entity that has one, held side by side, so memory follows how many there are
-/// and not where they live. Looking one up takes a step more than in `Paged`, and `T` needs no default.
+/// Stores values side by side and keeps a separate index by row. Looking up a value takes one more step
+/// than in `Paged`. You can store values without `Default`, but saving them requires it.
 pub struct Packed<T> {
     priv mask: Mask = Mask {}
     /// Where each row's value is, in pages like those of `Paged`.

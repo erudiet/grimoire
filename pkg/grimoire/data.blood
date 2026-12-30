@@ -6,12 +6,11 @@ namespace grimoire
 @deriver(expand_derives: [bind.Pack, grimoire.Fields])
 pub trait Data {}
 
-/// A type's description, by which a snapshot knows that a type is no longer what it was. Names of types don't
-/// count, so they can be changed freely.
+/// Describes the structure of a saved type. Renaming the type leaves its shape unchanged.
 @derive(Default)
 pub struct Shape { priv text: str = "", priv open: Vec<str> = [] }
 pub fn Shape.say(mut s: Shape, t: str) { s.text = "${s.text}$t" }
-/// Starts on a type. A type that is inside itself is only pointed at.
+/// Begins a type description. For a recursive reference, records the reference and returns `false`.
 pub fn Shape.enter(mut s: Shape, name: str) -> bool {
     for i in 0..s.open.len() { if s.open[i] == name { s.say("^${s.open.len() - i}"); return false } }
     s.open.push(name.clone())

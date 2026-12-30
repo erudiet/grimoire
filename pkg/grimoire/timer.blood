@@ -1,8 +1,8 @@
-// Something that happens to an entity later.
+// Deadlines for individual entities.
 namespace grimoire
 
-/// At most one time for each entity, counted in steps, or in anything else that only goes up. Setting it again
-/// replaces it. For several kinds of waiting, use several timers.
+/// Each entity can have one deadline in this store. Setting it again replaces the previous deadline.
+/// Count in steps, turns or any unit that only increases. Use separate stores for different kinds of timers.
 ///
 ///     let at = grimoire.Cursor.new()
 ///     while at.next_due(mut w.wakes, now) is .Some(r) { .. }

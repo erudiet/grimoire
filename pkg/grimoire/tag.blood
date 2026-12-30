@@ -1,12 +1,12 @@
 // A yes or no about an entity.
 namespace grimoire
 
-/// Which entities have some state, with nothing more to say about it.
+/// Marks entities that share a state, such as being stunned. Each row needs one bit.
 @derive(Default)
 pub struct Tag { priv mask: Mask = Mask {} }
 
 @inline pub fn Tag.has(s: Tag, r: Row) -> bool { s.mask.has(r) }
-/// Marks an entity, and says whether it wasn't already.
+/// Marks the entity. Returns `true` only if the mark is new.
 @inline pub fn Tag.put(mut s: Tag, r: Row) -> bool { s.mask.add(r) }
 /// Unmarks an entity, and says whether it was marked.
 @inline pub fn Tag.drop(mut s: Tag, r: Row) -> bool { s.mask.drop(r) }

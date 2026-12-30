@@ -1,11 +1,11 @@
-// Who has to do with whom.
+// Directed links between entities, such as a shield and its bearer.
 namespace grimoire
 
-/// What a link's end means for the entity it comes from.
+/// Whether despawning a target also despawns the source.
 pub trait Rule { fn ends_with_target() -> bool }
-/// The link goes and its source lives on: a target, a leader, somebody noticed.
+/// The source survives. A monster can lose its target and keep fighting.
 pub struct Loose {}
-/// The source ends too: a sword in a hand, a turret on a ship, an aura on whoever casts it.
+/// The source despawns with the target. A shield disappears with its bearer.
 pub struct Bound {}
 impl Rule for Loose { @inline fn ends_with_target() -> bool { false } }
 impl Rule for Bound { @inline fn ends_with_target() -> bool { true } }
@@ -20,16 +20,15 @@ priv struct Edge { from: Row, to: Row, out_before: u32, out_after: u32, in_befor
 priv struct Ends { first: u32 = NONE, last: u32 = NONE, len: u32 = 0 }
 impl Default for Ends { fn default() -> Self { Ends {} } }
 
-/// Links from entities to entities, each with a `T`. An entity may have any number of them, but only one to
-/// each target. When either end is despawned the link goes at once, so both ends of a link are always alive.
-/// `R` says whether the source ends with its target:
+/// Each link carries a value of type `T`. A source can link to many targets, once per target in this store.
+/// Despawning either end removes the link. `R` decides whether the source despawns with its target.
 ///
 ///     pub anger: grimoire.Links<u32, grimoire.Loose>
 ///     pub rides: grimoire.Links<Seat, grimoire.Bound>
 ///
 /// To remember somebody who may be gone, such as a killer, keep their `Entity` in a component.
 ///
-/// In a query, this stands for those who have a link to somebody, and `targets()` for those who have one to them.
+/// In a query, the store matches sources with outgoing links. `targets()` matches targets with incoming links.
 pub struct Links<T, R> {
     priv edges: Vec<Edge> = []
     priv values: Vec<T> = []
@@ -56,11 +55,11 @@ pub fn Links.has<T, R>(s: Links<T, R>, from: Row, to: Row) -> bool { s.seek(from
 @inline pub fn Links.count_from<T, R>(s: Links<T, R>, from: Row) -> u64 { ends_of(s.outs, from).len.to_u64() }
 /// How many links others have to an entity.
 @inline pub fn Links.count_to<T, R>(s: Links<T, R>, to: Row) -> u64 { ends_of(s.ins, to).len.to_u64() }
-/// The first entity this one was linked to. The only one, if you always use `set`.
+/// Returns the target of the oldest remaining outgoing link. Use `set` to keep a single target.
 @inline pub fn Links.target<T, R>(s: Links<T, R>, from: Row) -> Option<Row> {
     if s.outs.has(from) { .Some(s.edges[s.outs.at(from).first.to_u64()].to) } else { .None }
 }
-/// Those who have a link to them, for a query.
+/// A mask of rows with at least one incoming link.
 @inline pub fn Links.targets<T, R>(s: Links<T, R>) -> view Mask { s.ins.mask }
 /// Lends a link's value, if there is such a link.
 pub fn Links.get_view<T: std.Storable, R>(s: Links<T, R>, from: Row, to: Row) -> Option<view T> {
@@ -145,18 +144,18 @@ pub fn Links.drop<T: Default + std.Storable, R>(mut s: Links<T, R>, from: Row, t
 pub fn Links.drop_from<T: Default + std.Storable, R>(mut s: Links<T, R>, from: Row) {
     while s.outs.has(from) { let _ = s.cut(s.outs.at(from).first.to_u64()) }
 }
-/// Takes away every link others have to an entity. Their sources live on, whatever the rule.
+/// Removes all incoming links. Even with `Bound`, removing a link leaves its source alive.
 pub fn Links.drop_to<T: Default + std.Storable, R>(mut s: Links<T, R>, to: Row) {
     while s.ins.has(to) { let _ = s.cut(s.ins.at(to).first.to_u64()) }
 }
 
-/// Goes over whom an entity is linked to, longest linked first.
+/// Visits outgoing links in the order you added them.
 @inline(always) pub fn Links.each_from<T: std.Storable, R>(s: Links<T, R>, from: Row, f: (Row, T) -> () from {}) {
     let i = ends_of(s.outs, from).first
     let all: [T] = s.values
     while i != NONE { let k = i.to_u64(); let e = s.edges[k]; i = e.out_after; f(e.to, all[k]) }
 }
-/// Goes over who is linked to an entity, longest linked first.
+/// Visits incoming links in the order you added them.
 @inline(always) pub fn Links.each_to<T: std.Storable, R>(s: Links<T, R>, to: Row, f: (Row, T) -> () from {}) {
     let i = ends_of(s.ins, to).first
     let all: [T] = s.values

@@ -1,4 +1,4 @@
-/// Measurements of `grimoire`. Run with `blood run --release bench.main`.
+/// Compare Grimoire with an archetype ECS and time individual operations. Run `blood run --release bench.main`.
 Package {
     name: "bench"
     entry: "bench.main"

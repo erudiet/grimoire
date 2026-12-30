@@ -1,5 +1,5 @@
-/// `grimoire`: an entity component system with one paged store per component.
-/// No capabilities, no foreign code, no `unsafe`.
+/// An entity component system for Blood. Each component has its own store, and each entity keeps the same row.
+/// The package declares no capabilities and uses no foreign or unsafe code.
 Package {
     name: "grimoire"
     version: "0.4.0"

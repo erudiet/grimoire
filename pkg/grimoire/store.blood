@@ -1,18 +1,18 @@
-// What every store can do, and the derive that makes a struct of stores a store itself.
+// How stores remove entities, individually or in groups.
 namespace grimoire
 
 /// Something that holds rows. Derive it on a struct of stores to make a world, or a group that sits inside one.
 @deriver(grimoire.derive_store, uses: [grimoire.each_clear, grimoire.each_clear_word, grimoire.each_count])
 pub trait Store {
-    /// Takes out one row, and frees whatever it owned. Called for every entity that ends, whether it is in
-    /// this store or not. Add to `also` whoever can't go on without it, and they end too.
+    /// Removes this row if present. A despawn can reach a store even if the entity has no entry in it.
+    /// Append any rows that must despawn with it to `also`.
     fn clear_row(mut s: Self, r: Row, mut also: Vec<Row>) -> ()
     /// Takes out every row whose bit is set in `dead`, among rows `i * 64` to `i * 64 + 63`.
     fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () { clear_each(mut s, i, dead, mut also) }
-    /// Rows held. For a group, the rows of all its stores together.
+    /// Number of entries. A group sums its stores' counts, so the same row can count more than once.
     fn count(s: Self) -> u64
 }
-/// Clears 64 rows one by one. For a store whose `clear_word` first looks which of them it holds.
+/// Calls `clear_row` for each set bit in `dead`, up to 64 rows.
 pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Vec<Row>) {
     let left = dead
     while left != 0 {
@@ -24,7 +24,7 @@ pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Ve
 @inline pub fn each_clear_word<S: Store>(mut s: S, i: u64, dead: u64, mut also: Vec<Row>) { Store.clear_word(mut s, i, dead, mut also) }
 @inline pub fn each_count<S: Store>(s: S) -> u64 { Store.count(s) }
 
-/// Ends an entity: it leaves every store in `w`, and its slot is free again. Whoever is bound to it ends too.
+/// Removes the entity from every store in `w` and despawns any entities bound to it.
 @inline pub fn despawn<W: Store>(mut w: W, r: Row) {
     let also: Vec<Row> = []
     Store.clear_row(mut w, r, mut also)
@@ -37,8 +37,8 @@ pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Ve
     while i < also.len() { let r = also[i]; Store.clear_row(mut w, r, mut also); i += 1 }
 }
 
-/// Ends everybody in `dead`, and whoever is bound to them. Costs far less for each one than ending them singly,
-/// because a store is asked about 64 entities at once. `dead` keeps its rows: clear it to use it again.
+/// Despawns the entities in `dead` and any entities bound to them. Stores can clear up to 64 rows at once.
+/// The mask keeps its bits. Clear it before you reuse it.
 pub fn despawn_all<W: Store>(mut w: W, dead: Mask) {
     let also: Vec<Row> = []
     for i in 0..dead.words.len() {

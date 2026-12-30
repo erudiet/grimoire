@@ -1,35 +1,34 @@
-// A whole world in one value: to save, to go back to, or to compare.
+// Save a world, undo a move or compare saved state.
 namespace grimoire
 
-/// Why a snapshot couldn't be read. `name` is the store, or the field of its component, that is the trouble.
+/// Why a snapshot couldn't be read. Errors with a `name` identify the affected store or field.
 @derive(Eq, Show)
 pub enum SaveError {
-    /// These bytes never were a snapshot.
+    /// The file doesn't start with the snapshot signature.
     NotASave
-    /// They were, but some have changed or are missing.
+    /// The snapshot is incomplete, fails its checksum or can't be decoded.
     Damaged
-    /// Made by a later version of Grimoire.
+    /// The snapshot format version differs from the one this build reads.
     TooNew
     /// The type is no longer what it was. Read it with `fill` into a store of the old type.
     Changed { name: str, was: str, now: str }
     /// The world has no place for this. Use `rename` when it moved, or `forget` when it is no longer needed.
     Unknown { name: str }
-    /// Its content contradicts itself.
+    /// The saved data for this store or field is invalid.
     Broken { name: str }
 }
 
 /// What one store saves of one field, or of itself.
 priv struct Piece { name: str, shape: str, bytes: buf<u8>, used: bool = false }
 
-/// A world as it was. It goes by the names of the stores and fields, so a later version of the game can still
-/// read it: a new store or field starts out with its default. Nothing is ever dropped in silence, so when a
-/// store or field is gone, renamed or of another type, `load` fails and says which.
+/// A saved world. `load` matches stores and component fields by name and uses defaults for new ones.
+/// If a saved name is missing or its type has changed, `load` reports the name.
 ///
 ///     let old = grimoire.Snapshot.open(bytes)?
 ///     if old.version < 2 { let _ = old.rename("combat.hp", "combat.health") }
 ///     let w = old.load<World>()?
 pub struct Snapshot {
-    /// The game's own number for how it saves.
+    /// Your game's save format version.
     pub version: u64 = 0
     priv pieces: Vec<Piece> = []
     /// Who is alive in it. Known while loading, and checked for every row: a value whose entity doesn't exist
@@ -56,7 +55,7 @@ pub fn snapshot<W: Save>(w: W, version: u64) -> Snapshot {
     Save.save(w, "", mut s)
     s
 }
-/// One number for all that a snapshot of this world would hold. Two worlds in the same state have the same.
+/// A digest of the saved data. Use it to compare two runs of a game. `Unsaved` stores don't contribute.
 pub fn digest<W: Save>(w: W) -> u64 { snapshot(w, 0).digest() }
 pub fn Snapshot.digest(s: Snapshot) -> u64 {
     let h: u64 = 0
@@ -72,9 +71,9 @@ pub fn Snapshot.load<W: Default + Save + std.Storable>(mut s: Snapshot) -> W fai
     for p in s.pieces { if !p.used { fail SaveError.Unknown { name: p.name.clone() } } }
     w
 }
-/// Reads one store out of the snapshot into an empty one, and removes it there, for when its type has changed:
-/// fill a store of the old type, `load` the rest, and move the values over. Rows are the same in both. Says
-/// whether it was there.
+/// Reads a named store into an empty store and removes the data it read from the snapshot. Returns `false`
+/// if nothing matched. To change a type, fill a store of the old type, load the rest of the world, then
+/// convert the values. The rows match in both stores.
 pub fn Snapshot.fill<S: Save>(mut s: Snapshot, mut into: S, name: str) -> bool fails { SaveError } {
     if !s.pieces.any({ p => within_name(p.name, name) }) { return false }
     s.start()?
@@ -118,7 +117,7 @@ pub fn Snapshot.forget(mut s: Snapshot, name: str) -> bool {
 /// Counts that only go up are refused past this, so that they can't run over.
 priv const MOST: u64 = 0x4000_0000_0000_0000
 priv const MAGIC: [u8; 5] = [71, 82, 73, 77, 1]
-/// The snapshot as bytes, to put in a file or send. The same world gives the same bytes on every machine.
+/// Encodes the snapshot with a format version and checksum for storage or transfer.
 pub fn Snapshot.bytes(s: Snapshot) -> Vec<u8> {
     let body = std.buf.new<u8>()
     bind.Pack.pack(s.version, mut body)
@@ -134,7 +133,7 @@ pub fn Snapshot.bytes(s: Snapshot) -> Vec<u8> {
     out.push_bytes(body.view_of())
     out
 }
-/// Reads back what `bytes` made.
+/// Checks the format and checksum, then decodes the snapshot. `load` checks the contents of each store.
 pub fn Snapshot.open(bytes: [u8]) -> Snapshot fails { SaveError } {
     for i in 0..4u64 { if i >= bytes.len || bytes[i] != MAGIC[i] { fail SaveError.NotASave } }
     if bytes.len < 13 { fail SaveError.Damaged }
@@ -236,7 +235,7 @@ priv fn read_done(c: Reading, s: Snapshot) fails { SaveError } {
     for (p, _k, r) in c.at { if r.at != s.pieces[p].bytes.len() { fail SaveError.Broken { name: s.pieces[p].name.clone() } } }
 }
 
-/// A store that isn't saved, and is empty in a world that was loaded: for what is worked out again every step.
+/// Excludes a store from snapshots. On load it starts with its default value. Use it for data you rebuild.
 @derive(Default)
 pub struct Unsaved<S> { pub it: S }
 impl<S: Store> Store for Unsaved<S> {
