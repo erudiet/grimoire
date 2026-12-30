@@ -9,13 +9,16 @@ pub enum SaveError {
     /// The snapshot is incomplete, fails its checksum or can't be decoded.
     Damaged
     /// The snapshot format version differs from the one this build reads.
-    TooNew
+    OtherFormat
     /// The type is no longer what it was. Read it with `fill` into a store of the old type.
     Changed { name: str, was: str, now: str }
     /// The world has no place for this. Use `rename` when it moved, or `forget` when it is no longer needed.
     Unknown { name: str }
     /// The saved data for this store or field is invalid.
     Broken { name: str }
+    /// This store has something for a row where nobody lives, or its world has no `Entities`. The game wrote to
+    /// a `Row` after its entity was gone. Whoever is born there next would have it too.
+    Stray { name: str }
 }
 
 /// What one store saves of one field, or of itself.
@@ -31,11 +34,16 @@ pub struct Snapshot {
     /// Your game's save format version.
     pub version: u64 = 0
     priv pieces: Vec<Piece> = []
-    /// Who is alive in it. Known while loading, and checked for every row: a value whose entity doesn't exist
+    /// Who is alive in it. Known while saving and loading, and checked for every row: a value whose entity doesn't exist
     /// would end up with whoever is born there. It also keeps a forged file from asking for a lot of memory.
     priv alive: Mask = Mask {}
     /// Slots its entities ever had.
     priv slots: u64 = 0
+    /// Bytes in all pieces together.
+    priv size: u64 = 0
+    /// While it is taken: the rows that links go from and to, and a store too large to load again.
+    priv ends: Vec<(str, Mask)> = []
+    priv too_large: Option<str> = .None
 }
 
 /// A store that can be saved. Derive it on a world and its groups, beside `Store`.
@@ -50,13 +58,34 @@ pub fn each_save<S: Save>(s: S, name: str, field: str, mut to: Snapshot) { Save.
 pub fn each_load<S: Save>(mut s: S, name: str, field: str, mut from: Snapshot) fails { SaveError } { Save.load(mut s, under(name, field), mut from)? }
 
 /// Takes a snapshot. `version` is for the game itself, to know what to do with old ones.
-pub fn snapshot<W: Save>(w: W, version: u64) -> Snapshot {
+/// Fails when the world couldn't be loaded again, so that you hear of it now and not when a player needs the save.
+/// In a test, it also shows whether every value in the world belongs to somebody.
+pub fn snapshot<W: Save>(w: W, version: u64) -> Snapshot fails { SaveError } {
+    let s = taken(w, version)
+    let known = false
+    if s.too_large is .Some(name) { fail SaveError.Broken { name: name.clone() } }
+    for p in s.pieces {
+        if p.shape == "entities" { if known { fail SaveError.Broken { name: p.name.clone() } }; known = true }
+        if p.shape != "rows" { continue }
+        let bytes = p.bytes.view_of()
+        for i in 0..bytes.len / 8 {
+            if std.bytes.load_u64_le(bytes, i * 8) & ~Rows.bits(s.alive, i) != 0 { fail SaveError.Stray { name: p.name.clone() } }
+        }
+    }
+    for (name, m) in s.ends {
+        for i in 0..Rows.words(m) { if Rows.bits(m, i) & ~Rows.bits(s.alive, i) != 0 { fail SaveError.Stray { name: name.clone() } } }
+    }
+    s.ends = []
+    s
+}
+priv fn taken<W: Save>(w: W, version: u64) -> Snapshot {
     let s = Snapshot { version }
     Save.save(w, "", mut s)
     s
 }
 /// A digest of the saved data. Use it to compare two runs of a game. `Unsaved` stores don't contribute.
-pub fn digest<W: Save>(w: W) -> u64 { snapshot(w, 0).digest() }
+/// It covers how the world got there as far as a save does: which rows are free, and the write numbers of a `Tracked`.
+pub fn digest<W: Save>(w: W) -> u64 { taken(w, 0).digest() }
 pub fn Snapshot.digest(s: Snapshot) -> u64 {
     let h: u64 = 0
     for p in s.pieces { h = std.hash.xxh64(p.bytes.view_of(), std.hash.xxh64(std.bytes.of_str(p.name), h)) }
@@ -87,8 +116,10 @@ pub fn Snapshot.fill<S: Default + Save + std.Storable>(mut s: Snapshot, mut into
 priv fn Snapshot.start(mut s: Snapshot) fails { SaveError } {
     s.alive = Mask {}
     s.slots = 0
+    s.size = 0
     let known = false
     for p in mut s.pieces {
+        s.size += p.bytes.len()
         p.used = false
         if p.shape != "entities" { continue }
         // A world has one `Entities`.
@@ -139,7 +170,7 @@ pub fn Snapshot.bytes(s: Snapshot) -> Vec<u8> {
 pub fn Snapshot.open(bytes: [u8]) -> Snapshot fails { SaveError } {
     for i in 0..4u64 { if i >= bytes.len || bytes[i] != MAGIC[i] { fail SaveError.NotASave } }
     if bytes.len < 13 { fail SaveError.Damaged }
-    if bytes[4] != MAGIC[4] { fail SaveError.TooNew }
+    if bytes[4] != MAGIC[4] { fail SaveError.OtherFormat }
     let body = bytes[13..bytes.len]
     if std.hash.xxh64(body, 0) != std.bytes.load_u64_le(bytes, 5) { fail SaveError.Damaged }
     unpack_pieces(body) catch { std.Malformed { .. } => fail SaveError.Damaged }
@@ -157,7 +188,9 @@ priv fn unpack_pieces(body: [u8]) -> Snapshot fails { std.Malformed } {
     s
 }
 /// Allows as much work as the bytes could ask for honestly.
-priv fn reader_of(bytes: [u8]) -> bind.Reader { bind.reader_with_budget(0, bytes.len * 256 + 1_048_576, 1_048_576) }
+priv fn reader_of(bytes: [u8]) -> bind.Reader { reader_in(bytes, bytes.len) }
+/// For a part of `size` bytes in all. Values that take no bytes themselves belong to something that does.
+priv fn reader_in(bytes: [u8], size: u64) -> bind.Reader { bind.reader_with_budget(0, bytes.len * 256 + size * 64 + 1_048_576, size * 64 + 1_048_576) }
 
 // What the stores write themselves with.
 
@@ -220,7 +253,7 @@ priv fn snap_reading<T: Fields>(mut s: Snapshot, name: str) -> Reading fails { S
     for k in 0..Fields.count<T>() {
         let shape: Shape = Default.default()
         Fields.shape_of<T>(k, mut shape)
-        if snap_piece(mut s, under(name, Fields.name<T>(k)), shape.text)? is .Some(p) { c.at.push((p, k, reader_of(s.pieces[p].bytes.view_of()))) }
+        if snap_piece(mut s, under(name, Fields.name<T>(k)), shape.text)? is .Some(p) { c.at.push((p, k, reader_in(s.pieces[p].bytes.view_of(), s.size))) }
     }
     c
 }

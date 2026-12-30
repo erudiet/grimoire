@@ -8,7 +8,8 @@ namespace grimoire
 ///     while (at.step(w.pos.words()) { i => w.pos.changed(i, seen) }) is .Some(r) { .. }
 ///     seen = w.pos.now()
 ///
-/// Each reader can keep its own `seen` value and check for changes at its own pace.
+/// Each reader can keep its own `seen` value and check for changes at its own pace. The numbers go back when you
+/// load a world or undo a step, so set `seen` to 0 then, and every row counts as changed.
 pub struct Tracked<T> {
     priv rows: Paged<T> = Paged<T> {}
     /// The number of each row's last write. Taking a value away is a write.
@@ -78,6 +79,8 @@ priv fn marked_since(marks: [u64], since: u64) -> u64 {
     m
 }
 @inline priv fn Tracked.touched<T>(s: Tracked<T>, i: u64, since: u64) -> u64 {
+    // A number still to come is from before the world was loaded, so nothing is known to have been seen.
+    let since = if since > s.now { 0 } else { since }
     if i >= s.newest.len() || s.newest[i] <= since { return 0 }
     let k = (i & 15) << 6
     marked_since(s.marks[i >> 4][k..k + 64], since)

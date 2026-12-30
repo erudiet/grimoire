@@ -60,7 +60,7 @@ pub fn Battle.new(seed: u64, each: u32) -> Battle {
 }
 /// Gives an order. Says whether it was allowed, and changes nothing when it wasn't.
 pub fn Battle.order(mut b: Battle, o: Order) -> bool {
-    let before = grimoire.snapshot(b.w, 1)
+    let before = grimoire.snapshot(b.w, 1) catch { _ => return false }
     if !carry_out(mut b.w, b.seed, o) { return false }
     b.past.push(move before)
     true
@@ -186,7 +186,7 @@ pub fn Battle.think(b: Battle) -> Order {
         let whom = b.w.ents.id(q)
         if b.w.units.at(q).side == side { if luck.below(8) == 0 { maybe.push(.Guard { who, whom }) } } else { maybe.push(.Strike { who, whom }) }
     }
-    let now = grimoire.snapshot(b.w, 1)
+    let now = grimoire.snapshot(b.w, 1) catch { _ => return .EndTurn }
     let best: Order = .EndTurn
     let most = std.i32.MIN
     for o in maybe {

@@ -5,11 +5,11 @@ namespace grimoire
 priv struct Small { ents: Entities, ties: Links<(), Loose>, keys: Index<u64>, far: Paged<u32> }
 
 /// Two are alive, and a third is dead.
-priv fn small() -> Snapshot {
+priv fn small() -> Snapshot fails { SaveError } {
     let w: Small = Default.default()
     let (_a, _b, c) = (w.ents.spawn(), w.ents.spawn(), w.ents.spawn())
     despawn(mut w, c)
-    snapshot(w, 1)
+    snapshot(w, 1)?
 }
 priv fn packed<T: bind.Pack>(v: T) -> buf<u8> { let out = std.buf.new<u8>(); bind.Pack.pack(v, mut out); out }
 priv fn rows_piece(m: u64) -> buf<u8> { let out = std.buf.new<u8>(); bind.put_le(mut out, m, 8); out }
@@ -25,12 +25,12 @@ priv fn link_piece(links: Vec<(u32, u32, u32)>) -> buf<u8> {
 }
 
 test "a save that contradicts itself is refused" {
-    let s = small()
+    let s = small()?
     assert trouble(mut s) == ""
 
     // More values than there are entities to have them, and fewer.
     for n in [1u64, 3] {
-        let t = small()
+        let t = small()?
         let _ = t.forget("far")
         snap_add(mut t, "far", "rows", rows_piece(3))
         let values = std.buf.new<u8>()
@@ -41,7 +41,7 @@ test "a save that contradicts itself is refused" {
     // A slot that is free twice, one that is free while somebody lives there, and one that is free but not listed.
     let frees: Vec<Vec<u32>> = [[2, 2], [2, 0], []]
     for free in frees {
-        let t = small()
+        let t = small()?
         let _ = t.forget("ents")
         let bytes = packed<Vec<u32>>([1, 1, 2, 2])
         bind.Pack.pack(free, mut bytes)
@@ -51,13 +51,13 @@ test "a save that contradicts itself is refused" {
     // The same link twice, a link to somebody dead, and one from nobody there ever was.
     let wrong: Vec<Vec<(u32, u32, u32)>> = [[(0, 1, 0), (0, 1, 1)], [(0, 2, 0)], [(4_000_000_000, 1, 0)]]
     for links in wrong {
-        let t = small()
+        let t = small()?
         let _ = t.forget("ties")
         snap_add(mut t, "ties", "links", link_piece(links))
         assert trouble(mut t) == "ties"
     }
     // Two with one key.
-    let t = small()
+    let t = small()?
     let _ = t.forget("keys")
     snap_add(mut t, "keys", "rows", rows_piece(3))
     let same = packed(5u64)
@@ -73,7 +73,7 @@ test "a forged counter or count is refused, whatever else is in the piece" {
     let w: Clocked = Default.default()
     let _ = w.ents.spawn()
     for (piece, shape, bytes) in [("hp#marks", "marks", packed(std.u64.MAX)), ("news", "queue", packed((std.u64.MAX, 0u64))), ("news", "queue", packed((0u64, 1u64 << 31)))] {
-        let s = snapshot(w, 1)
+        let s = snapshot(w, 1)?
         let _ = s.forget(piece)
         snap_add(mut s, piece, shape, bytes.clone())
         let refused = try { let _w = s.load<Clocked>()?; false } catch { SaveError.Broken { .. } => true, _ => false }
@@ -85,7 +85,7 @@ test "a store that couldn't be filled is as it was" {
     let w: Clocked = Default.default()
     let r = w.ents.spawn()
     w.hp.put(r, 7)
-    let s = snapshot(w, 1)
+    let s = snapshot(w, 1)?
     let _ = s.forget("hp#marks")
     snap_add(mut s, "hp#marks", "marks", packed(std.u64.MAX))
     let into: Tracked<u32> = Default.default()
@@ -94,10 +94,49 @@ test "a store that couldn't be filled is as it was" {
     assert !filled && into.get(r) == 9 && into.drop(r)
 
     // Its second link is to somebody dead.
-    let t = small()
+    let t = small()?
     let _ = t.forget("ties")
     snap_add(mut t, "ties", "links", link_piece([(0, 1, 0), (1, 2, 0)]))
     let ties: Links<(), Loose> = Default.default()
     let done = try { t.fill(mut ties, "ties")? } catch { SaveError.Broken { .. } => false, _ => true }
     assert !done && Store.count(ties) == 0
+}
+
+@derive(Store, Save, Default) priv struct Twins { a: Entities, b: Entities }
+test "two sets of entities in one world are refused, and so is what is left over in a value" {
+    let w: Twins = Default.default()
+    let twins = try { let _s = snapshot(w, 1)?; false } catch { SaveError.Broken { .. } => true, _ => false }
+    assert twins
+
+    let day: Res<u32> = Default.default()
+    let s = snapshot(day, 1)?
+    let _ = s.forget("it")
+    let two = packed(1u32)
+    bind.Pack.pack(2u32, mut two)
+    snap_add(mut s, "it", "u32", move two)
+    let over = try { let _w = s.load<Res<u32>>()?; false } catch { SaveError.Broken { .. } => true, _ => false }
+    assert over
+}
+
+test "a value without a write number is refused" {
+    let w: Clocked = Default.default()
+    let r = w.ents.spawn()
+    w.hp.put(r, 1)
+    let s = snapshot(w, 1)?
+    let _ = s.forget("hp#marks")
+    snap_add(mut s, "hp#marks", "marks", packed(1u64))
+    let refused = try { let _w = s.load<Clocked>()?; false } catch { SaveError.Broken { .. } => true, _ => false }
+    assert refused
+}
+
+test "a slot that was used as often as can be counted is never used again" {
+    let e: Entities = Default.default()
+    let r = e.spawn()
+    let first = e.id(r)
+    e.ages[0] = std.u32.MAX
+    let last = e.id(r)
+    let also: Vec<Row> = []
+    Store.clear_row(mut e, r, mut also)
+    let next = e.spawn()
+    assert next != r && e.find(first).is_none() && e.find(last).is_none() && e.find(e.id(next)) == .Some(next)
 }

@@ -20,14 +20,17 @@ velocity and health stay where they are.
 
 ## Get started
 
-You need Blood 0.0.28. Run this in your game's folder.
+You need Blood 0.0.28. Make a new game and add Grimoire to it.
 
 ```sh
+blood new hello
+cd hello
 blood pkg add github:erudiet/grimoire@v0.4.0 --path pkg/grimoire
 ```
 
-This complete program gives three entities a position and a velocity. Each step,
-`drift` adds velocity to position. After ten steps the program prints their x coordinates.
+Put this program in `main.blood`. It gives three entities a position and a velocity.
+Each step, `drift` adds velocity to position. After ten steps the program prints their
+x coordinates. In a game with another name, use that name after `namespace`.
 
 ```blood
 namespace hello
@@ -58,7 +61,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 ```
 
-The first entity stays put. You should see `0.0`, `10.0` and `20.0`, each on its own line.
+Start it with `blood run`. The first entity stays put. You should see `0.0`, `10.0` and `20.0`, each on its own line.
 
 For the examples that follow, add [the grid](#find-nearby-entities) as well.
 
@@ -116,6 +119,10 @@ Start with `Paged` for values and `Tag` for yes or no.
 | [`Queue<T>`](#time-events-and-chance) | Events in the order you send them | Which blows landed this step? |
 | `Index<K>` | A unique key of your choice per entity | Which door is the north gate? |
 | [`Grid`](#find-nearby-entities) | Positions on layers, in `grimoire_grid` | Who can hear a shout on this floor? |
+
+The `each` and `scan` functions go over `Paged` stores. Every other store in the table
+that belongs to entities can be used in a filter or with a `Cursor`. For a `Tracked`
+store, `rows()` gives you the values as a `Paged` store to read.
 
 ## Write a system
 
@@ -184,7 +191,7 @@ pub fn hurt(mut w: World, target: grimoire.Entity, by: u32) {
 ```
 
 Use a `Row` only while you know the entity is still alive. A row can change hands
-in the same step.
+in the same step. Anything you write to a free row goes to whoever is born there next.
 
 ## Link entities
 
@@ -272,6 +279,9 @@ pub fn news(w: Arena, seen: u64, mut out: Vec<(grimoire.Entity, u32)>) -> u64 {
 }
 ```
 
+The numbers go back when you load a world or undo a step. Set `seen` to 0 after that,
+so the reader gets everything again.
+
 `lost` finds rows where a value was removed and hasn't been replaced. Keep the
 `Entity` alongside each health bar so you know whose bar to remove if a row gets reused.
 
@@ -296,7 +306,9 @@ Take a snapshot before a player gives an order. To undo the order, load the
 snapshot. You can load it again to try a different move, or write its bytes to a file.
 
 Derive `grimoire.Save` on your world and its groups of stores. Derive `grimoire.Data`
-on your own component types. Wrap anything you rebuild each step in `Unsaved`.
+on your own component types. They can hold numbers, text, entities, options, lists, maps
+and other types with `Data`, but no fixed arrays yet. Wrap anything you rebuild each step
+in `Unsaved`.
 
 ```blood
 @derive(grimoire.Data, Default) pub struct House { pub rooms: u32 = 1, pub owner: grimoire.Entity = grimoire.NOBODY }
@@ -311,7 +323,7 @@ pub struct Town {
 }
 pub const VERSION: u64 = 2
 
-pub fn save(w: Town) -> Vec<u8> { grimoire.snapshot(w, VERSION).bytes() }
+pub fn save(w: Town) -> Vec<u8> fails { grimoire.SaveError } { grimoire.snapshot(w, VERSION)?.bytes() }
 
 pub fn load(bytes: [u8]) -> Town fails { grimoire.SaveError } {
     let old = grimoire.Snapshot.open(bytes)?
@@ -331,6 +343,9 @@ defaults. You can switch between `Paged` and `Packed` without converting old sav
 If a name disappears or a type changes, `load` reports which one. Before loading,
 use `rename` for a new name or `forget` to discard old data. To change a type, use
 `fill` to read the old store, load the rest of the world, then convert the values.
+
+`snapshot` fails when the world couldn't be loaded again, such as when a system wrote to
+the row of an entity that was already gone. The error names the store.
 
 `Snapshot.open` checks the file format and checksum. Loading also checks that
 component rows belong to live entities. Use `digest` to compare saved state, as
@@ -390,8 +405,9 @@ matched the native build. We haven't checked other processors.
 
 ## Speed
 
-In this benchmark, Grimoire was faster at looking up individual entities and
-adding or removing components. Tables were faster at moving a whole group,
+In this benchmark, Grimoire was about four times faster at adding or removing a
+component. Looking up single entities took about as long in both with 100,000 entities.
+With a million, tables were faster. Tables were also faster at moving a whole group,
 especially when only a few entities had both position and velocity.
 
 Times are in nanoseconds per matching entity. The column headings give the
@@ -399,27 +415,29 @@ total number of entities in the world.
 
 | Operation | Tables, 100,000 | Grimoire, 100,000 | Tables, 1,000,000 | Grimoire, 1,000,000 |
 | --- | --- | --- | --- | --- |
-| Look up a random entity by handle and move it | 3.4 | **2.5** | 21 | **14** |
-| Add or remove a component | 7.1 | **1.8** | 8.8 | **1.9** |
-| Add velocity to position, all match | **0.24** | 0.28 | **0.25** | 0.55 |
+| Add or remove a component | 7.1 | **1.8** | 8.3 | **1.8** |
+| Look up a random entity by handle and move it, all match | 2.5 | 2.5 | **10** | 11 |
+| Look up a random entity by handle and move it, about 1 in 4 match | 2.5 | 2.5 | **7.6** | 12 |
+| Add velocity to position, all match | **0.25** | 0.29 | **0.26** | 0.55 |
 | Add velocity to position, about 1 in 4 match | **0.26** | 1.4 | **0.27** | 2.3 |
-| Add velocity to position, 1 in 10 match | **0.24** | 1.8 | **0.25** | 3.6 |
+| Add velocity to position, 1 in 10 match | **0.25** | 1.8 | **0.25** | 3.3 |
 
 We measured on one thread of an M4 Pro against a [small table store](bench/tables.blood)
-built for this comparison. Each time is the best of several runs. The surrounding
-code affects how Blood inlines a loop. The third row has taken up to 1.1 ns in
-our programs. [Run the benchmark](#example-games) and measure your own game.
+built for this comparison. It is simpler than a full engine, and doesn't check whether
+a handle is stale as Grimoire does. Each time is the best of several rounds. The
+surrounding code affects how Blood inlines a loop. Adding velocity when all match has
+taken up to 1.1 ns in our programs. [Run the benchmark](#example-games) and measure your own game.
 
 In the [bullet storm](games/storm/), about 92,000 entities are alive at once.
 Each step, 1,000 bullets spawn and about as many disappear. The median step took
 0.52 ms on one thread and 0.28 ms on four. A save was 2 MB. The best times were
-1.3 ms to save and 2.9 ms to load.
+1.4 ms to save and 2.9 ms to load.
 
 ## Is it for your game?
 
-Grimoire suits games where you often look up individual entities or change which
-components they have. If most of your systems visit a small, scattered fraction
-of several hundred thousand entities, tables may suit your game better.
+Grimoire suits games where entities often gain and lose components, or come and go, and
+where you want to write rules as plain functions. If most of your systems visit a small,
+scattered fraction of several hundred thousand entities, tables may suit your game better.
 
 You define component types at compile time. Mods can't add new types while the
 game runs. Grimoire has no editor or networking. Both library packages declare

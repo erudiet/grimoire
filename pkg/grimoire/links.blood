@@ -212,6 +212,8 @@ impl<T: Default + Fields + std.Storable, R> Save for Links<T, R> {
             }
         }
         snap_add(mut to, name, "links", move out)
+        to.ends.push((name.clone(), s.outs.mask.clone()))
+        to.ends.push((name.clone(), s.ins.mask.clone()))
         columns_done<T>(move c, name, mut to)
     }
     fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {

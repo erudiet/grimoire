@@ -51,6 +51,7 @@ priv fn add_all(mut xs: [Vec3], ys: [Vec3]) { for i in 0..std.num.min(xs.len(), 
         let at = w.places[id]
         let (t, r) = (at.table.to_u64(), at.row.to_u64())
         let v = w.all[t].vel[r]
-        w.all[t].pos[r].x += v.x; w.all[t].pos[r].y += v.y; w.all[t].pos[r].z += v.z
+        shift(mut w.all[t].pos[r], v)
     }
 }
+@inline(always) priv fn shift(mut p: Vec3, v: Vec3) { p.x += v.x; p.y += v.y; p.z += v.z }

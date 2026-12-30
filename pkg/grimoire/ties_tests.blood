@@ -211,15 +211,16 @@ priv fn Model.write(mut m: Model, i: u64, j: u64, bound: bool, v: u64) -> bool {
 
 /// The same world, by way of a file.
 pub fn reloaded(w: World) -> World {
-    let bytes = grimoire.snapshot(w, 3).bytes()
+    let bytes: Vec<u8> = []
     let back: World = Default.default()
     let ok = try {
+        bytes = grimoire.snapshot(w, 3)?.bytes()
         let s = grimoire.Snapshot.open(bytes)?
         assert s.version == 3
         back = s.load<World>()?
-        true
+        grimoire.snapshot(back, 3)?.bytes() == bytes
     } catch { e => dbg("$e") == "" }
-    assert ok && grimoire.digest(back) == grimoire.digest(w) && grimoire.snapshot(back, 3).bytes() == bytes
+    assert ok && grimoire.digest(back) == grimoire.digest(w)
     back
 }
 test "links, timers, keys and changes are what plain lists say they should be" (seed: u64, mut t: std.Tape) {

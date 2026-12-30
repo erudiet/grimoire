@@ -7,7 +7,8 @@ pub const PAGE: u64 = 1024
 pub const PAGE_WORDS: u64 = 16
 
 /// An entity's slot across all stores. Despawning can free the row for reuse within the same step.
-/// Keep an `Entity` if you need to find the same entity later.
+/// Keep an `Entity` if you need to find the same entity later. What you give to a free row, whoever is born there
+/// next will have.
 @derive(Copy, Eq, Ord, Hash)
 pub struct Row { priv slot: u32 }
 

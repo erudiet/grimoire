@@ -86,7 +86,8 @@ priv fn pages_back2<A: std.Storable, B: std.Storable, O: std.Storable>(mut a: Pa
     for x in mut parts { a.pages[x.p] = std.mem.take(mut x.a); b.pages[x.p] = std.mem.take(mut x.b) }
     let _ = pages_left_in_place(parts, n)
 }
-/// Shares out the pages of `a` to read them, and returns the `out` of each. Use `scan_in` to `scan3_in`.
+/// Shares out the pages of `a` to read them, and returns the `out` of each. Use `scan_in` to `scan3_in`, and give
+/// them `a` as one of their stores: they only visit pages where `a` has rows.
 @inline(always) pub fn survey<A: std.Storable, O: Default + std.Storable>(a: Paged<A>, work: (mut Vec<Part<(), (), O>>) -> () from {}) -> Vec<O> {
     let parts: Vec<Part<(), (), O>> = Vec.with_capacity(a.pages.len())
     for p in 0..a.pages.len() { if a.has_rows(p) { parts.push(Part<(), (), O> { p, ma: [0; 16], mb: [0; 16], a: [], b: [], out: Default.default<O>() }) } }

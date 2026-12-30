@@ -5,7 +5,8 @@ namespace grimoire
 @inline pub fn Cursor.new() -> Cursor { Cursor {} }
 
 /// Visits matching rows in order. The cursor borrows nothing between calls, so the loop can change the world.
-/// It picks up new matches ahead of it and skips rows that no longer match.
+/// It picks up new matches ahead of it and skips rows that no longer match. It goes over the rows once: make a new
+/// one for the next loop.
 ///
 ///     let at = grimoire.Cursor.new()
 ///     while at.next2(w.pos, w.hp) is .Some(r) { .. }

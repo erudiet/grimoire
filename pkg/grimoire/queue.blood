@@ -3,7 +3,7 @@ namespace grimoire
 
 /// Events of one kind, in the order they were sent. They stay until the game clears them, usually once a step.
 /// Name entities in them by `Entity`, since a `Row` may have changed hands by the time they are read.
-/// If the events have no fields, a snapshot with more than 1,048,576 of them can't be loaded.
+/// A snapshot can hold at most 1,048,576 events that have no fields.
 pub struct Queue<T> {
     priv items: Vec<T> = []
     /// How many were cleared before the first one here.
@@ -19,10 +19,13 @@ pub fn Queue.clear<T>(mut s: Queue<T>) { s.before += s.items.len(); s.items.clea
 @inline pub fn Queue.all<T>(mut s: Queue<T>) -> [T] { s.items.slice_mut(0, s.items.len()) }
 
 /// Tracks one reader's place in a queue. Each call to `next` can pick up events sent since the last call.
+/// A reader goes with one queue. Save both or neither, and after you load a world or undo a step, start again with
+/// a new reader if you kept it outside the world.
 @derive(Copy, Default, Data)
 pub struct Reader { priv at: u64 = 0 }
 @inline pub fn Reader.next<T: std.Storable>(mut c: Reader, s: Queue<T>) -> Option<view T> {
-    if c.at < s.before { c.at = s.before }
+    // Past the end, it was reading another queue, or this one before the world was loaded.
+    if c.at < s.before || c.at > s.before + s.items.len() { c.at = s.before }
     let i = c.at - s.before
     if i >= s.items.len() { return .None }
     c.at += 1
@@ -42,6 +45,7 @@ impl<T: Default + Fields + std.Storable> Save for Queue<T> {
         let c = columns_for<T>()
         for v in s.items { columns_add(mut c, v) }
         columns_done<T>(move c, name, mut to)
+        if Fields.count<T>() == 0 && s.items.len() > BARE { to.too_large = .Some(name.clone()) }
     }
     fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
         let .Some(p) = snap_piece(mut from, name, "queue")? else { return }

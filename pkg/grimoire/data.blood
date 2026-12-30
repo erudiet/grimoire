@@ -4,9 +4,13 @@ namespace grimoire
 /// Derive this on every type that a saved world holds, and `Default` too if it is a component itself.
 /// It stands for `bind.Pack`, which turns a value into bytes, and `Fields`.
 ///
+/// It can hold numbers of up to 64 bits, `bool`, `str`, `Entity`, `Option`, `Vec`, `Map`, `Set`, tuples of two or
+/// three, and other types that derive `Data`. Blood can't write fixed arrays or longer tuples as bytes yet. A type
+/// parameter needs `Default + bind.Pack + grimoire.Fields + std.Storable`.
+///
 /// A `Map` or `Set` comes back sorted by key. If its order decides anything in the game, go over it sorted, or a
 /// loaded world can go another way than the one that was saved. A value may be nested 200 deep, where each type
-/// and each `Vec` in it counts for one. A snapshot of anything deeper can't be loaded.
+/// and each `Vec` in it counts for one. A snapshot of anything deeper can be taken, but not loaded.
 @deriver(expand_derives: [bind.Pack, grimoire.Fields])
 pub trait Data {}
 

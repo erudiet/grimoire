@@ -60,7 +60,7 @@ pub fn World.live(mut w: World) {
     while at.next_due(mut w.ends, w.step.it) is .Some(r) { let _ = w.asleep.drop(r); w.scratch.it.send(r); w.step.it += w.hates.count_to(r) & 1 }
 }
 pub fn World.again(w: World) -> World fails { grimoire.SaveError } {
-    let s = grimoire.Snapshot.open(grimoire.snapshot(w, 1).bytes())?
+    let s = grimoire.Snapshot.open(grimoire.snapshot(w, 1)?.bytes())?
     s.load<World>()?
 }
 /// Lives `steps` steps twice, once in a world that keeps being saved and loaded.
@@ -107,7 +107,7 @@ priv fn old_world() -> World {
 }
 test "an old save loads in a newer game" {
     let ok = try {
-        let old = grimoire.Snapshot.open(grimoire.snapshot(old_world(), 1).bytes())?
+        let old = grimoire.Snapshot.open(grimoire.snapshot(old_world(), 1)?.bytes())?
         assert old.rename("group", "fight") && old.rename("fight.body.hp", "fight.body.health") && !old.rename("nobody", "x")
         // Names that only begin alike are left alone.
         assert !old.forget("sc") && !old.forget("part")
@@ -134,7 +134,7 @@ priv fn why<W: Default + grimoire.Save + std.Storable>(mut s: grimoire.Snapshot)
     try { let _w = s.load<W>()?; "none" } catch { e => "$e" }
 }
 test "what doesn't fit is named, and never dropped in silence" {
-    let s = grimoire.snapshot(old_world(), 1)
+    let s = grimoire.snapshot(old_world(), 1)?
     assert why<World>(mut s) == "none" && why<World>(mut s) == "none"
     assert why<NewWorld>(mut s).contains("Changed") && why<NewWorld>(mut s).contains("score.it")
     let _ = s.forget("score")
@@ -145,7 +145,7 @@ test "what doesn't fit is named, and never dropped in silence" {
     let lone: World = Default.default()
     let _ = lone.ents.spawn()
     let two = old_world()
-    let t = grimoire.snapshot(two, 1)
+    let t = grimoire.snapshot(two, 1)?
     let _ = t.forget("ents")
     grimoire.Save.save(lone.ents, "ents", mut t)
     assert why<World>(mut t).contains("Broken")
@@ -153,12 +153,12 @@ test "what doesn't fit is named, and never dropped in silence" {
 /// Why these bytes don't open, if they don't.
 priv fn refusal(bytes: [u8]) -> Option<grimoire.SaveError> { try { let _s = grimoire.Snapshot.open(bytes)?; .None } catch { e => .Some(e) } }
 test "damaged bytes are refused" {
-    let good = grimoire.snapshot(old_world(), 1).bytes()
+    let good = grimoire.snapshot(old_world(), 1)?.bytes()
     for i in 0..good.len() {
         let bad = good.clone()
         bad[i] ^= 4
         let short = good[0..i]
-        assert refusal(bad) == .Some(if i < 4 { .NotASave } else if i == 4 { .TooNew } else { .Damaged })
+        assert refusal(bad) == .Some(if i < 4 { .NotASave } else if i == 4 { .OtherFormat } else { .Damaged })
         assert refusal(short) == .Some(if i < 4 { .NotASave } else { .Damaged })
     }
 }
@@ -171,7 +171,7 @@ test "a forged save is refused, or is a sound world" (seed: u64, mut t: std.Tape
     let w: World = Default.default()
     w.step.it = seed & 0xffff
     for _ in 0..t.pick(120) { w.live() }
-    let bytes = grimoire.snapshot(w, 1).bytes()
+    let bytes = grimoire.snapshot(w, 1)?.bytes()
     let untouched = bytes.clone()
     seal(mut untouched)
     assert untouched == bytes
@@ -209,7 +209,7 @@ test "a save made with 0.3.0 still loads, and is still written the same" {
     ] { let _ = old.push_hex_decoded(line) catch { std.Malformed { .. } => 0 } }
     let w = old_world()
     assert w.names.put(w.ents.spawn(), 77)
-    assert grimoire.snapshot(w, 1).bytes() == old
+    assert grimoire.snapshot(w, 1)?.bytes() == old
     let back = (try { let s = grimoire.Snapshot.open(old)?; s.load<World>()? } catch { _ => { assert false; return } })
     assert grimoire.digest(back) == grimoire.digest(w)
 }
@@ -220,14 +220,14 @@ test "a save made with 0.3.0 still loads, and is still written the same" {
 test "a type that changed deep inside generic ones is noticed, and one that holds itself still loads" {
     let deep: grimoire.Res<Wrap<Wrap<Wrap<u32>>>> = Default.default()
     deep.it.x.x.x = 42
-    let s = grimoire.snapshot(deep, 1)
+    let s = grimoire.snapshot(deep, 1)?
     assert s.load<grimoire.Res<Wrap<Wrap<Wrap<u32>>>>>()?.it.x.x.x == 42
     let noticed = try { let _w = s.load<grimoire.Res<Wrap<Wrap<Wrap<i32>>>>>()?; false } catch { grimoire.SaveError.Changed { .. } => true, _ => false }
     assert noticed
 
     let tree: grimoire.Res<Tree> = Default.default()
     tree.it.under.push(Tree { v: 1, under: [Tree { v: 2 }] })
-    let t = grimoire.snapshot(tree, 1)
+    let t = grimoire.snapshot(tree, 1)?
     assert t.load<grimoire.Res<TreeNow>>()?.it.under[0].under[0].v == 2
 }
 
@@ -238,8 +238,77 @@ test "a type that changed deep inside generic ones is noticed, and one that hold
 test "an event without fields can be given one" {
     let w: Bell = Default.default()
     for _ in 0..3 { w.rung.send(Rang {}) }
-    let s = grimoire.snapshot(w, 1)
+    let s = grimoire.snapshot(w, 1)?
     let b = s.load<BellNow>()?
     assert b.rung.len() == 3
     for e in b.rung.all() { assert e.times == 1 }
+}
+
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct Plain {
+    pub ents: grimoire.Entities
+    pub hp: grimoire.Tracked<u32>
+    pub calm: grimoire.Tag
+    pub likes: grimoire.Links<(), grimoire.Loose>
+    pub heard: grimoire.Unsaved<grimoire.Queue<u32>>
+    pub near: grimoire.Unsaved<grimoire.Paged<u32>>
+}
+priv fn stray(w: Plain) -> str { try { let _s = grimoire.snapshot(w, 1)?; "" } catch { grimoire.SaveError.Stray { name } => name, _ => "?" } }
+test "a value that belongs to nobody is told when the world is saved" {
+    let w: Plain = Default.default()
+    let (a, b) = (w.ents.spawn(), w.ents.spawn())
+    grimoire.despawn(mut w, b)
+    assert stray(w) == ""
+    let _ = w.calm.put(b)
+    assert stray(w) == "calm"
+    let _ = w.calm.drop(b)
+    w.likes.put(a, b, ())
+    assert stray(w) == "likes"
+    w.likes.set(b, a, ())
+    let _ = w.likes.drop(a, b)
+    assert stray(w) == "likes"
+}
+test "who looked before the world went back still hears of changes after" {
+    let w: Plain = Default.default()
+    let r = w.ents.spawn()
+    w.hp.put(r, 1)
+    let before = grimoire.snapshot(w, 1)?
+    for _ in 0..5 { let _ = w.hp.edit(r) { mut v => v += 1 }; w.heard.it.send(7) }
+    let seen = w.hp.now()
+    let ear: grimoire.Reader = Default.default()
+    while ear.next(w.heard.it) is .Some(_) {}
+    w = before.load<Plain>()?
+    let _ = w.hp.edit(r) { mut v => v = 9 }
+    assert w.hp.changed(0, seen) == 1
+    w.heard.it.send(8)
+    assert ear.next(w.heard.it) == .Some(8) && ear.next(w.heard.it).is_none()
+}
+test "what isn't saved still goes when its entity does" {
+    let w: Plain = Default.default()
+    let (a, b, c) = (w.ents.spawn(), w.ents.spawn(), w.ents.spawn())
+    for r in [a, b, c] { w.near.it.put(r, 1) }
+    grimoire.despawn(mut w, a)
+    assert !w.near.it.has(a) && w.near.it.has(b)
+    let dead: grimoire.Mask = Default.default()
+    let _ = dead.add(b)
+    let _ = dead.add(c)
+    grimoire.despawn_all(mut w, dead)
+    assert !w.near.it.has(b) && !w.near.it.has(c)
+    dead.clear()
+    assert dead.is_empty() && !dead.has(b)
+}
+@derive(grimoire.Save, Default) pub struct Left { pub a: grimoire.Res<u32>, pub b: grimoire.Res<u32> }
+@derive(grimoire.Save, Default) pub struct Right { pub a: grimoire.Res<u32>, pub c: grimoire.Res<u32> }
+test "a digest tells one store from another" {
+    let (x, y): (Left, Right) = (Default.default(), Default.default())
+    assert grimoire.digest(x) != grimoire.digest(y)
+}
+@derive(grimoire.Data, Default) pub struct Marked { pub rang: Rang }
+@derive(grimoire.Store, grimoire.Save, Default) pub struct Crowd { pub ents: grimoire.Entities, pub mark: grimoire.Paged<Marked> }
+test "a million values that take no room load again" {
+    let w: Crowd = Default.default()
+    for _ in 0..1_100_000 { let r = w.ents.spawn(); w.mark.put(r, Marked { rang: Rang {} }) }
+    let s = grimoire.snapshot(w, 1)?
+    let back = s.load<Crowd>()?
+    assert grimoire.Store.count(back.mark) == 1_100_000
 }

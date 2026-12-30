@@ -65,6 +65,7 @@ impl Save for Entities {
         // In order, because it decides who gets which slot from here on.
         bind.Pack.pack(s.free, mut out)
         snap_add(mut to, name, "entities", move out)
+        to.alive = s.live.clone()
     }
     fn load(mut s: Self, name: str, mut from: Snapshot) -> () fails { SaveError } {
         let .Some(p) = snap_piece(mut from, name, "entities")? else { return }

@@ -29,7 +29,7 @@ priv fn run() needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError }
     let size: u64 = 0
     for _ in 0..10 {
         let t = std.perf.now_ns()
-        let bytes = grimoire.snapshot(s.w, 1).bytes()
+        let bytes = (try { grimoire.snapshot(s.w, 1)?.bytes() } catch { e => { std.sys.Stdio.write_out("$e\n")?; return } })
         let u = std.perf.now_ns()
         let w = (try { let file = grimoire.Snapshot.open(bytes)?; file.load<World>()? } catch { e => { std.sys.Stdio.write_out("$e\n")?; return } })
         load = std.num.min(load, std.perf.now_ns() - u)
