@@ -1,0 +1,172 @@
+// Watchers that look now and then, each checked against what is really there.
+namespace grimoire.tests.watchers
+
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct World {
+    pub ents: grimoire.Entities
+    pub hp: grimoire.Tracked<u64>
+}
+/// A watcher, and what somebody who hears only its news believes.
+pub struct Screen {
+    pub eye: grimoire.Watcher
+    pub shows: Map<grimoire.Entity, u64>
+}
+/// Takes one piece of news, and refuses any that can't follow what came before. Returns `false` at the end of a pass.
+pub fn Screen.hear(mut s: Screen, w: World) -> bool {
+    let .Some(news) = s.eye.next(w.ents, w.hp) else { return false }
+    match news {
+        .Came { who, row } => {
+            assert w.ents.find(who) == .Some(row) && !s.shows.contains(who)
+            s.shows.insert(who, w.hp.get(row))
+        },
+        .Changed { who, row } => {
+            assert w.ents.find(who) == .Some(row) && s.shows.contains(who)
+            s.shows.insert(who, w.hp.get(row))
+        },
+        .Went { who } => {
+            assert w.ents.find(who).is_none() || !w.hp.has(w.ents.find(who) ?? { assert false; return false })
+            assert s.shows.remove(who).is_some()
+        },
+    }
+    true
+}
+/// Whether the screen shows everybody who has a value, with that value, and nobody else.
+pub fn Screen.is_right(s: Screen, w: World) -> bool {
+    let n: u64 = 0
+    let at = grimoire.Cursor.new()
+    while at.next(w.hp) is .Some(r) {
+        if s.shows.lookup(w.ents.id(r)) != .Some(w.hp.get(r)) { return false }
+        n += 1
+    }
+    s.shows.len() == n
+}
+/// Everything a pass tells, as text.
+priv fn told(mut c: grimoire.Watcher, w: World) -> str {
+    let out = ""
+    while c.next(w.ents, w.hp) is .Some(news) {
+        match news {
+            .Came { who, .. } => out.push("+$who "),
+            .Changed { who, .. } => out.push("=$who "),
+            .Went { who } => out.push("-$who "),
+        }
+    }
+    out
+}
+
+test "a watcher tells who came, changed and went, by name" {
+    let w: World = Default.default()
+    let c: grimoire.Watcher = Default.default()
+    let (a, b, plain) = (w.ents.spawn(), w.ents.spawn(), w.ents.spawn())
+    w.hp.put(a, 1)
+    w.hp.put(b, 1)
+    assert told(mut c, w) == "+0v1 +1v1 " && told(mut c, w) == ""
+    // Many writes are told once, and somebody without a value never.
+    for _ in 0..3 { let _ = w.hp.edit(b) { mut v => v += 1 } }
+    assert told(mut c, w) == "=1v1 "
+    let _ = w.hp.drop(a)
+    grimoire.despawn(mut w, plain)
+    assert told(mut c, w) == "-0v1 " && told(mut c, w) == ""
+    // Whoever came and went between two passes is never told.
+    w.hp.put(a, 1)
+    let _ = w.hp.drop(a)
+    assert told(mut c, w) == ""
+}
+test "a row that changed hands is told as one who went and one who came" {
+    let w: World = Default.default()
+    let c: grimoire.Watcher = Default.default()
+    let r = w.ents.spawn()
+    w.hp.put(r, 1)
+    assert told(mut c, w) == "+0v1 "
+    grimoire.despawn(mut w, r)
+    let s = w.ents.spawn()
+    assert s == r
+    w.hp.put(s, 1)
+    assert told(mut c, w) == "-0v1 +0v3 "
+    // The next one has no value.
+    grimoire.despawn(mut w, s)
+    let _ = w.ents.spawn()
+    assert told(mut c, w) == "-0v3 " && told(mut c, w) == ""
+}
+test "a watcher finds its way after the world went back" {
+    let w: World = Default.default()
+    let c: grimoire.Watcher = Default.default()
+    let (a, b) = (w.ents.spawn(), w.ents.spawn())
+    w.hp.put(a, 1)
+    w.hp.put(b, 1)
+    let before = grimoire.snapshot(w, 1)?
+    let d = w.ents.spawn()
+    w.hp.put(d, 1)
+    let _ = w.hp.drop(b)
+    assert told(mut c, w) == "+0v1 +2v1 "
+    w = before.load<World>()?
+    // More writes than were undone, so that the numbers alone would tell nothing of `b`.
+    for _ in 0..9 { let _ = w.hp.edit(a) { mut v => v += 1 } }
+    c.look_again()
+    assert told(mut c, w) == "=0v1 +1v1 -2v1 " && told(mut c, w) == ""
+}
+
+priv fn change(mut w: World, mut t: std.Tape, crowd: u64) {
+    let what = t.pick(10)
+    if what == 0 || grimoire.Store.count(w.ents) == 0 {
+        for _ in 0..1 + t.pick(crowd) { let r = w.ents.spawn(); if t.pick(3) != 0 { w.hp.put(r, t.pick(100)) } }
+        return
+    }
+    // Somebody alive, from a random place on.
+    let slot = t.pick(grimoire.Rows.words(w.ents) * 64)
+    let at = grimoire.Cursor.new()
+    let who: Option<grimoire.Row> = .None
+    while at.next(w.ents) is .Some(r) { who = .Some(r); if r.index() >= slot { break } }
+    let .Some(r) = who else { return }
+    if what < 4 { w.hp.put(r, t.pick(100)) }
+    else if what < 6 { let _ = w.hp.edit(r) { mut v => v += 1 } }
+    else if what < 8 { let _ = w.hp.drop(r) }
+    else { grimoire.despawn(mut w, r) }
+}
+test "whoever hears only the news knows what is there" (seed: u64, mut t: std.Tape) {
+    let w: World = Default.default()
+    let screens: Vec<Screen> = []
+    for _ in 0..3 { screens.push(Screen { eye: Default.default(), shows: Map.new() }) }
+    let crowd = [1u64, 5, 200][t.pick(3)]
+    let saved = grimoire.snapshot(w, 1)?
+    for _ in 0..150 {
+        change(mut w, mut t, crowd)
+        if t.pick(25) == 0 { saved = grimoire.snapshot(w, 1)? }
+        if t.pick(25) == 0 {
+            w = saved.load<World>()?
+            for s in mut screens { s.eye.look_again() }
+        }
+        // Each looks at its own pace, sometimes only for a part of a pass, and the world changes meanwhile.
+        let i = t.pick(6)
+        if i >= screens.len() { continue }
+        let some = t.pick(8)
+        while some > 0 && screens[i].hear(w) { change(mut w, mut t, 1); some -= 1 }
+    }
+    for s in mut screens {
+        // What is left of a pass, and then a whole one.
+        while s.hear(w) {}
+        while s.hear(w) {}
+        assert s.is_right(w) && !s.hear(w)
+    }
+    let _ = seed
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quiet(mut w: World, mut c: grimoire.Watcher, r: grimoire.Row) -> u64 {
+    let n: u64 = 0
+    grimoire.despawn(mut w, r)
+    let s = w.ents.spawn()
+    w.hp.put(s, 2)
+    while c.next(w.ents, w.hp) is .Some(_) { n += 1 }
+    n
+}
+test "a watcher allocates nothing once it has its pages" {
+    let w: World = Default.default()
+    let c: grimoire.Watcher = Default.default()
+    let last = w.ents.spawn()
+    w.hp.put(last, 0)
+    for _ in 0..2000 { let r = w.ents.spawn(); w.hp.put(r, 1); last = r }
+    while c.next(w.ents, w.hp) is .Some(_) {}
+    let spare = w.ents.spawn()
+    grimoire.despawn(mut w, spare)
+    assert quiet(mut w, mut c, last) == 2
+}
