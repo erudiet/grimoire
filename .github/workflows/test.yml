@@ -35,4 +35,4 @@ jobs:
       - run: blood test --${{ matrix.mode }}
       - name: Check the README in new projects that add this commit
         if: matrix.mode == 'dev'
-        run: sh .github/readme.sh
+        run: sh .github/check-readme.sh

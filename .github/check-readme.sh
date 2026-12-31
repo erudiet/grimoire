@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks the code in the README against the last commit, in new projects that add Grimoire the way a game does.
 # The first program has to print the text block below it. The rest has to compile, as one game.
-# Run it from the root of the checkout: sh .github/readme.sh
+# Run it from the root of the checkout: sh .github/check-readme.sh
 set -eu
 repo=$(pwd)
 rev=$(git rev-parse HEAD)
