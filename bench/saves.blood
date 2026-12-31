@@ -1,0 +1,50 @@
+// Times saving a world and loading it again, and says how large the save is.
+namespace bench.saves
+
+@derive(grimoire.Data) pub enum Mood { Calm, Angry { at: grimoire.Entity, much: u32 }, Lost(str) }
+@derive(grimoire.Data, Default) pub struct Thing { pub kind: u32 = 0, pub count: u16 = 1, pub label: Option<str> = .None }
+@derive(grimoire.Data, Default) pub struct Person { pub hp: u32 = 0, pub speed: f32 = 0.0, pub mood: Mood = .Calm, pub bag: Vec<Thing> = [] }
+@derive(grimoire.Data, Default) pub struct Spot { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct Saved {
+    pub ents: grimoire.Entities
+    pub people: grimoire.Paged<Person>
+    pub spots: grimoire.Tracked<Spot>
+    pub wakes: grimoire.Timer
+    pub likes: grimoire.Links<u32, grimoire.Loose>
+}
+priv fn peopled(n: u64) -> Saved {
+    let w: Saved = Default.default()
+    let rng: u64 = 0x9e37_79b9_7f4a_7c15
+    let last: Option<grimoire.Row> = .None
+    for i in 0..n {
+        let r = w.ents.spawn()
+        let bag: Vec<Thing> = []
+        for k in 0..i % 4 { bag.push(Thing { kind: k.to_u32(), label: if k == 2 { .Some("a thing") } else { .None } }) }
+        let mood: Mood = if i % 3 == 0 { .Angry { at: w.ents.id(r), much: 4 } } else { .Calm }
+        w.people.put(r, Person { hp: (bench.next(mut rng) % 1000).to_u32(), speed: 1.5, mood, bag })
+        w.spots.put(r, Spot { x: (bench.next(mut rng) % 1000).to_f32() })
+        w.wakes.put(r, bench.next(mut rng) % 100_000)
+        if last is .Some(b) { w.likes.put(r, b, 3) }
+        last = .Some(r)
+    }
+    w
+}
+priv fn times(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, grimoire.SaveError } {
+    let w = peopled(n)
+    let (take, write, open, load, sum) = (std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX)
+    let size: u64 = 0
+    for _ in 0..std.num.max(8, 400_000 / n) {
+        let c = std.perf.now_ns()
+        let s = grimoire.snapshot(w, 1)?; c = bench.best(mut take, c)
+        let bytes = s.bytes(); c = bench.best(mut write, c)
+        let t = grimoire.Snapshot.open(bytes)?; c = bench.best(mut open, c)
+        let back = t.load<Saved>()?; c = bench.best(mut load, c)
+        size = bytes.len() + (grimoire.Store.count(back.ents) - n)
+        c = std.perf.now_ns()
+        size += grimoire.digest(w) & 0; let _ = bench.best(mut sum, c)
+    }
+    std.sys.Stdio.write_out("$n saved: $size bytes, snapshot=${take / 1000}us bytes=${write / 1000}us open=${open / 1000}us load=${load / 1000}us digest=${sum / 1000}us\n")?
+}
+/// `blood run --release bench.saves.main`
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, grimoire.SaveError } { for n in [1_000u64, 20_000, 200_000] { times(n)? } }

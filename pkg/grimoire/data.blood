@@ -13,260 +13,89 @@ namespace grimoire
 @deriver(expand_derives: [grimoire.Bytes, grimoire.Fields])
 pub trait Data {}
 
-/// Describes the structure of a saved type. Renaming the type leaves its shape unchanged.
-@derive(Default)
-pub struct Shape { priv text: str = "", priv open: Vec<str> = [], priv aside: Vec<(str, Vec<str>)> = [] }
-pub fn Shape.say(mut s: Shape, t: str) { s.text = "${s.text}$t" }
-/// Comes before a type's arguments, and `enter` after them. Without its arguments, a generic type inside another
-/// of its kind would look like a recursive reference.
-pub fn Shape.args(mut s: Shape) { s.aside.push((std.mem.take(mut s.text), std.mem.take(mut s.open))) }
-/// Begins a type description. For a recursive reference, records the reference and returns `false`.
-pub fn Shape.enter(mut s: Shape, path: str) -> bool {
-    let name = "$path<${s.text}>"
-    if s.aside.try_pop() is .Some((text, open)) { s.text = text; s.open = open }
-    for i in 0..s.open.len() { if s.open[i] == name { s.say("^${s.open.len() - i}"); return false } }
-    s.open.push(name.clone())
-    true
-}
-pub fn Shape.leave(mut s: Shape) { let _ = s.open.try_pop() }
-
 /// The parts of a component that are saved apart from each other, so that one can be added or left out later.
-/// A struct has its fields. Any other type has one part, called `it`.
-@deriver(grimoire.derive_fields, uses: [grimoire.pack_part, grimoire.unpack_part, grimoire.Shape.say, grimoire.Shape.args, grimoire.Shape.enter, grimoire.Shape.leave])
+/// A struct has its fields. Any other type is saved whole, as one part called `it`.
+///
+/// A type with its own `Bytes` needs no more than a `shape`: text that changes whenever its bytes do.
+///
+///     impl grimoire.Fields for Id { fn shape(mut s: grimoire.Shape) -> () { s.say("id 1") } }
+@deriver(grimoire.derive_fields, uses: [grimoire.pack_part, grimoire.unpack_part, grimoire.pack_default, grimoire.unpack_given, grimoire.Shape.put, grimoire.Shape.field, grimoire.Shape.part, grimoire.Shape.args, grimoire.Shape.enter, grimoire.Shape.leave])
 pub trait Fields {
     fn shape(mut s: Shape) -> ()
-    fn count() -> u64
-    fn name(k: u64) -> str
-    fn shape_of(k: u64, mut s: Shape) -> ()
-    fn pack_field(v: Self, k: u64, mut out: buf<u8>) -> ()
-    fn unpack_field(mut v: Self, k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed }
+    /// Whether `Bytes` writes it in one piece. The rest is for types that are not.
+    fn whole() -> bool { true }
+    fn count() -> u64 { 1 }
+    fn name(_k: u64) -> str { "it" }
+    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
+    fn pack_field(_v: Self, _k: u64, mut _out: buf<u8>) -> () { in_parts(false) }
+    fn unpack_field(mut _v: Self, _k: u64, _bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { fail std.Malformed { at: r.at } }
+    /// Writes the declared default of each field that has one. `parts` has the bytes of the fields that have none, and
+    /// `variant` says which variant of an enum it is about.
+    fn defaults(_variant: u64, _parts: Vec<buf<u8>>, mut _out: Vec<buf<u8>>) -> () fails { std.Malformed } {}
+}
+pub fn pack_default<T: Bytes>(v: T, k: u64, mut out: Vec<buf<u8>>) { Bytes.pack(v, mut out[k]) }
+pub fn unpack_given<T: Bytes>(parts: Vec<buf<u8>>, k: u64) -> T fails { std.Malformed } { let r = reader_of(parts[k].view_of()); Bytes.unpack<T>(parts[k].view_of(), mut r)? }
+/// Traps when a type says that it isn't whole, but not how to write its parts.
+priv fn in_parts(known: bool) requires known {}
+@inline priv fn get_part<T: Bytes + Fields>(mut v: T, k: u64, bytes: [u8], mut r: bind.Reader) fails { std.Malformed } {
+    if Fields.whole<T>() { v = Bytes.unpack<T>(bytes, mut r)? } else { Fields.unpack_field(mut v, k, bytes, mut r)? }
 }
 @inline pub fn pack_part<T: Bytes>(v: T, mut out: buf<u8>) { Bytes.pack(v, mut out) }
 @inline pub fn unpack_part<T: Bytes>(mut v: T, bytes: [u8], mut r: bind.Reader) fails { std.Malformed } { v = Bytes.unpack<T>(bytes, mut r)? }
 
 /// Nothing to save.
 impl Fields for () {
-    fn shape(mut s: Shape) -> () { s.say("()") }
-    fn count() -> u64 { 0 }
-    fn name(_k: u64) -> str { "" }
-    fn shape_of(_k: u64, mut _s: Shape) -> () {}
-    fn pack_field(_v: Self, _k: u64, mut _out: buf<u8>) -> () {}
-    fn unpack_field(mut _v: Self, _k: u64, _bytes: [u8], mut _r: bind.Reader) -> () fails { std.Malformed } {}
+    fn shape(mut s: Shape) -> () { s.put("()") }
+    @inline fn whole() -> bool { false }
+    @inline fn count() -> u64 { 0 }
 }
-impl Fields for bool {
-    fn shape(mut s: Shape) -> () { s.say("bool") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for u8 {
-    fn shape(mut s: Shape) -> () { s.say("u8") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for u16 {
-    fn shape(mut s: Shape) -> () { s.say("u16") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for u32 {
-    fn shape(mut s: Shape) -> () { s.say("u32") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for u64 {
-    fn shape(mut s: Shape) -> () { s.say("u64") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for i8 {
-    fn shape(mut s: Shape) -> () { s.say("i8") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for i16 {
-    fn shape(mut s: Shape) -> () { s.say("i16") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for i32 {
-    fn shape(mut s: Shape) -> () { s.say("i32") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for i64 {
-    fn shape(mut s: Shape) -> () { s.say("i64") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for f32 {
-    fn shape(mut s: Shape) -> () { s.say("f32") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for f64 {
-    fn shape(mut s: Shape) -> () { s.say("f64") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for str {
-    fn shape(mut s: Shape) -> () { s.say("str") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl Fields for Entity {
-    fn shape(mut s: Shape) -> () { s.say("entity") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Fields + Bytes + std.Storable> Fields for Option<T> {
-    fn shape(mut s: Shape) -> () { s.say("?"); Fields.shape<T>(mut s) }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Fields + Bytes + std.Storable> Fields for Vec<T> {
-    fn shape(mut s: Shape) -> () { s.say("["); Fields.shape<T>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<K: Eq + Hash + Fields + Bytes + std.Storable, V: Fields + Bytes + std.Storable> Fields for Map<K, V> {
-    fn shape(mut s: Shape) -> () { s.say("[:"); Fields.shape<K>(mut s); s.say(" "); Fields.shape<V>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Eq + Hash + Fields + Bytes + std.Storable> Fields for Set<T> {
-    fn shape(mut s: Shape) -> () { s.say("[="); Fields.shape<T>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable> Fields for (A, B) {
-    fn shape(mut s: Shape) -> () { s.say("("); Fields.shape<A>(mut s); s.say(" "); Fields.shape<B>(mut s); s.say(")") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable, C: Fields + Bytes + std.Storable> Fields for (A, B, C) {
-    fn shape(mut s: Shape) -> () { s.say("("); Fields.shape<A>(mut s); s.say(" "); Fields.shape<B>(mut s); s.say(" "); Fields.shape<C>(mut s); s.say(")") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-
-impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable, C: Fields + Bytes + std.Storable, D: Fields + Bytes + std.Storable> Fields for (A, B, C, D) {
-    fn shape(mut s: Shape) -> () { s.say("("); Fields.shape<A>(mut s); s.say(" "); Fields.shape<B>(mut s); s.say(" "); Fields.shape<C>(mut s); s.say(" "); Fields.shape<D>(mut s); s.say(")") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Fields + Bytes + std.Storable> Fields for [T; 2] {
-    fn shape(mut s: Shape) -> () { s.say("[2 "); Fields.shape<T>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Fields + Bytes + std.Storable> Fields for [T; 3] {
-    fn shape(mut s: Shape) -> () { s.say("[3 "); Fields.shape<T>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Fields + Bytes + std.Storable> Fields for [T; 4] {
-    fn shape(mut s: Shape) -> () { s.say("[4 "); Fields.shape<T>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Fields + Bytes + std.Storable> Fields for [T; 8] {
-    fn shape(mut s: Shape) -> () { s.say("[8 "); Fields.shape<T>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Fields + Bytes + std.Storable> Fields for [T; 9] {
-    fn shape(mut s: Shape) -> () { s.say("[9 "); Fields.shape<T>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
-}
-impl<T: Fields + Bytes + std.Storable> Fields for [T; 16] {
-    fn shape(mut s: Shape) -> () { s.say("[16 "); Fields.shape<T>(mut s); s.say("]") }
-    fn count() -> u64 { 1 }
-    fn name(_k: u64) -> str { "it" }
-    fn shape_of(_k: u64, mut s: Shape) -> () { Fields.shape<Self>(mut s) }
-    @inline fn pack_field(v: Self, _k: u64, mut out: buf<u8>) -> () { Bytes.pack(v, mut out) }
-    @inline fn unpack_field(mut v: Self, _k: u64, bytes: [u8], mut r: bind.Reader) -> () fails { std.Malformed } { v = Bytes.unpack<Self>(bytes, mut r)? }
+impl Fields for bool { fn shape(mut s: Shape) -> () { s.put("bool") } }
+impl Fields for u8 { fn shape(mut s: Shape) -> () { s.put("u8") } }
+impl Fields for u16 { fn shape(mut s: Shape) -> () { s.put("u16") } }
+impl Fields for u32 { fn shape(mut s: Shape) -> () { s.put("u32") } }
+impl Fields for u64 { fn shape(mut s: Shape) -> () { s.put("u64") } }
+impl Fields for i8 { fn shape(mut s: Shape) -> () { s.put("i8") } }
+impl Fields for i16 { fn shape(mut s: Shape) -> () { s.put("i16") } }
+impl Fields for i32 { fn shape(mut s: Shape) -> () { s.put("i32") } }
+impl Fields for i64 { fn shape(mut s: Shape) -> () { s.put("i64") } }
+impl Fields for f32 { fn shape(mut s: Shape) -> () { s.put("f32") } }
+impl Fields for f64 { fn shape(mut s: Shape) -> () { s.put("f64") } }
+impl Fields for str { fn shape(mut s: Shape) -> () { s.put("str") } }
+impl Fields for Entity { fn shape(mut s: Shape) -> () { s.put("entity") } }
+impl<T: Fields + Bytes + std.Storable> Fields for Option<T> { fn shape(mut s: Shape) -> () { s.put("?"); s.part<T>() } }
+impl<T: Fields + Bytes + std.Storable> Fields for Vec<T> { fn shape(mut s: Shape) -> () { s.put("["); s.part<T>(); s.put("]") } }
+impl<K: Eq + Hash + Fields + Bytes + std.Storable, V: Fields + Bytes + std.Storable> Fields for Map<K, V> { fn shape(mut s: Shape) -> () { s.put("[:"); s.part<K>(); s.put(" "); s.part<V>(); s.put("]") } }
+impl<T: Eq + Hash + Fields + Bytes + std.Storable> Fields for Set<T> { fn shape(mut s: Shape) -> () { s.put("[="); s.part<T>(); s.put("]") } }
+impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable> Fields for (A, B) { fn shape(mut s: Shape) -> () { s.put("("); s.part<A>(); s.put(" "); s.part<B>(); s.put(")") } }
+impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable, C: Fields + Bytes + std.Storable> Fields for (A, B, C) { fn shape(mut s: Shape) -> () { s.put("("); s.part<A>(); s.put(" "); s.part<B>(); s.put(" "); s.part<C>(); s.put(")") } }
+impl<A: Fields + Bytes + std.Storable, B: Fields + Bytes + std.Storable, C: Fields + Bytes + std.Storable, D: Fields + Bytes + std.Storable> Fields for (A, B, C, D) { fn shape(mut s: Shape) -> () { s.put("("); s.part<A>(); s.put(" "); s.part<B>(); s.put(" "); s.part<C>(); s.put(" "); s.part<D>(); s.put(")") } }
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 2] { fn shape(mut s: Shape) -> () { s.put("[2 "); s.part<T>(); s.put("]") } }
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 3] { fn shape(mut s: Shape) -> () { s.put("[3 "); s.part<T>(); s.put("]") } }
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 4] { fn shape(mut s: Shape) -> () { s.put("[4 "); s.part<T>(); s.put("]") } }
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 8] { fn shape(mut s: Shape) -> () { s.put("[8 "); s.part<T>(); s.put("]") } }
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 9] { fn shape(mut s: Shape) -> () { s.put("[9 "); s.part<T>(); s.put("]") } }
+impl<T: Fields + Bytes + std.Storable> Fields for [T; 16] { fn shape(mut s: Shape) -> () { s.put("[16 "); s.part<T>(); s.put("]") } }
+priv fn has_default(f: std.meta.Field) -> bool { match f.default { std.meta.Default.Required => false, _ => true } }
+/// The fields without a default, read from `parts`.
+priv fn given_fields(mut b: std.meta.Builder, given: std.meta.Def, fields: Vec<std.meta.Field>) -> Vec<std.meta.FieldInit> {
+    let inits: Vec<std.meta.FieldInit> = []
+    let parts = std.meta.param(mut b, 1u32)
+    for k in 0..fields.len() {
+        if has_default(fields[k]) { continue }
+        let ty = fields[k].ty
+        inits.push(std.meta.FieldInit { name: fields[k].name.clone(), value: quote { $given<$(ty)>($parts, $k)? } })
+    }
+    inits
 }
 @budget(max_steps: 4000000)
 pub fn grimoire.derive_fields(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {
         let b = std.meta.builder(s)
-        let say = std.meta.declared_use(s, "grimoire.Shape.say")?
+        let put = std.meta.declared_use(s, "grimoire.Shape.put")?
+        let field = std.meta.declared_use(s, "grimoire.Shape.field")?
+        let of = std.meta.declared_use(s, "grimoire.Shape.part")?
+        let keep = std.meta.declared_use(s, "grimoire.pack_default")?
+        let given = std.meta.declared_use(s, "grimoire.unpack_given")?
         let args = std.meta.declared_use(s, "grimoire.Shape.args")?
         let enter = std.meta.declared_use(s, "grimoire.Shape.enter")?
         let leave = std.meta.declared_use(s, "grimoire.Shape.leave")?
@@ -278,28 +107,28 @@ pub fn grimoire.derive_fields(s: std.meta.Schema) -> std.meta.DerivePlan {
         let steps: Vec<std.meta.Expr> = []
         let open = if is_enum { "<" } else { "{" }
         let close = if is_enum { ">" } else { "}" }
-        steps.push(quote { $say(mut $out, $open) })
+        steps.push(quote { $put(mut $out, $open) })
         if is_enum {
             for v in s.variants() {
                 let name = "${v.name}("
-                steps.push(quote { $say(mut $out, $name) })
+                steps.push(quote { $put(mut $out, $name) })
                 for f in v.fields {
-                    let name = "${f.name} "
-                    steps.push(quote { $say(mut $out, $name) })
-                    steps.push(std.meta.trait_call_typed(mut b, s.trait_def, "shape", [f.ty], [std.meta.inout_arg(out)]))
-                    steps.push(quote { $say(mut $out, ",") })
+                    let (name, has, ty) = (f.name.clone(), has_default(f), f.ty)
+                    steps.push(quote { $field(mut $out, $name, $has) })
+                    steps.push(quote { $of<$(ty)>(mut $out) })
+                    steps.push(quote { $put(mut $out, ",") })
                 }
-                steps.push(quote { $say(mut $out, ")") })
+                steps.push(quote { $put(mut $out, ")") })
             }
         } else {
             for f in s.fields() {
-                let name = "${f.name} "
-                steps.push(quote { $say(mut $out, $name) })
-                steps.push(std.meta.trait_call_typed(mut b, s.trait_def, "shape", [f.ty], [std.meta.inout_arg(out)]))
-                steps.push(quote { $say(mut $out, ",") })
+                let (name, has, ty) = (f.name.clone(), has_default(f), f.ty)
+                steps.push(quote { $field(mut $out, $name, $has) })
+                steps.push(quote { $of<$(ty)>(mut $out) })
+                steps.push(quote { $put(mut $out, ",") })
             }
         }
-        steps.push(quote { $say(mut $out, $close) })
+        steps.push(quote { $put(mut $out, $close) })
         steps.push(quote { $leave(mut $out) })
         let all = std.meta.block_stmts(mut b, steps)
         let path = info.path
@@ -308,26 +137,17 @@ pub fn grimoire.derive_fields(s: std.meta.Schema) -> std.meta.DerivePlan {
         first.push(quote { if $enter(mut $out, $path) { $all } else { () } })
         let shape = std.meta.block_stmts(mut b, first)
         let fns: Vec<std.meta.ImplFn> = [std.meta.ImplFn { name: "shape", overflow: .Default, body: shape }]
-        let v = std.meta.param(mut b, 0u32)
-        let p2 = std.meta.param(mut b, 2u32)
-        let p3 = std.meta.param(mut b, 3u32)
-        if is_enum {
-            let k1 = std.meta.param(mut b, 1u32)
-            let n = std.meta.u64_lit(mut b, 1)
-            let name = std.meta.str_lit(mut b, "it")
-            let me = std.meta.trait_call_typed(mut b, s.trait_def, "shape", [std.meta.push_ty(mut b, .Named { def: s.target, args: [] })], [std.meta.inout_arg(k1)])
-            fns.push(std.meta.ImplFn { name: "count", overflow: .Default, body: n })
-            fns.push(std.meta.ImplFn { name: "name", overflow: .Default, body: name })
-            fns.push(std.meta.ImplFn { name: "shape_of", overflow: .Default, body: me })
-            fns.push(std.meta.ImplFn { name: "pack_field", overflow: .Default, body: quote { $pack($v, mut $p2) } })
-            fns.push(std.meta.ImplFn { name: "unpack_field", overflow: .Default, body: quote { $unpack(mut $v, $p2, mut $p3)? } })
-        } else {
+        if !is_enum {
+            let v = std.meta.param(mut b, 0u32)
             let k0 = std.meta.param(mut b, 0u32)
             let k1 = std.meta.param(mut b, 1u32)
+            let p2 = std.meta.param(mut b, 2u32)
+            let p3 = std.meta.param(mut b, 3u32)
+            let no = std.meta.bool_lit(mut b, false)
             let n = std.meta.u64_lit(mut b, s.fields().len())
             let name = std.meta.str_lit(mut b, "")
             let one = std.meta.unit(mut b)
-            let put = std.meta.unit(mut b)
+            let pull = std.meta.unit(mut b)
             let get = std.meta.unit(mut b)
             let i = s.fields().len()
             while i > 0 {
@@ -336,18 +156,61 @@ pub fn grimoire.derive_fields(s: std.meta.Schema) -> std.meta.DerivePlan {
                 let at = std.meta.u64_lit(mut b, i)
                 let text = f.name.clone()
                 let part = std.meta.field_expr(mut b, v, f.name)
-                let sh = std.meta.trait_call_typed(mut b, s.trait_def, "shape", [f.ty], [std.meta.inout_arg(k1)])
+                let ty = f.ty
+                let sh = quote { $of<$(ty)>(mut $k1) }
                 name = quote { if $k0 == $at { $text } else { $name } }
                 one = quote { if $k0 == $at { $sh } else { $one } }
-                put = quote { if $k1 == $at { $pack($part, mut $p2) } else { $put } }
+                pull = quote { if $k1 == $at { $pack($part, mut $p2) } else { $pull } }
                 get = quote { if $k1 == $at { $unpack(mut $part, $p2, mut $p3)? } else { $get } }
             }
+            fns.push(std.meta.ImplFn { name: "whole", overflow: .Default, body: no })
             fns.push(std.meta.ImplFn { name: "count", overflow: .Default, body: n })
             fns.push(std.meta.ImplFn { name: "name", overflow: .Default, body: name })
             fns.push(std.meta.ImplFn { name: "shape_of", overflow: .Default, body: one })
-            fns.push(std.meta.ImplFn { name: "pack_field", overflow: .Default, body: put })
+            fns.push(std.meta.ImplFn { name: "pack_field", overflow: .Default, body: pull })
             fns.push(std.meta.ImplFn { name: "unpack_field", overflow: .Default, body: get })
         }
+        // `defaults` makes a value and leaves out the fields that declare one, so that Blood fills them in.
+        let made: Vec<std.meta.Expr> = []
+        if is_enum {
+            let variants = s.variants()
+            for i in 0..variants.len() {
+                let v = variants[i]
+                if !v.fields.any({ f => has_default(f) }) { continue }
+                let (which, name) = (std.meta.param(mut b, 0u32), v.name.clone())
+                let inits = given_fields(mut b, given, v.fields)
+                let target = s.target
+                let value = if v.positional { std.meta.positional_variant(mut b, target, v.name, inits) } else { quote { $target.$name { ..$inits } } }
+                let pat = std.meta.variant_bind_pat(mut b, target, v.name, "f_", v.fields)
+                let puts: Vec<std.meta.Expr> = []
+                for k in 0..v.fields.len() {
+                    if !has_default(v.fields[k]) { continue }
+                    let (part, out) = (std.meta.local(mut b, "f_${v.fields[k].name}"), std.meta.param(mut b, 2u32))
+                    puts.push(quote { $keep($part, $k, mut $out) })
+                }
+                let puts = std.meta.block_stmts(mut b, puts)
+                let any = std.meta.wild_pat(mut b)
+                let none = std.meta.unit(mut b)
+                let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, pat, puts), std.meta.arm(mut b, any, none)]
+                made.push(quote { if $which == $i { match $value { ..$arms } } else { () } })
+            }
+        } else if s.fields().any({ f => has_default(f) }) {
+            let inits = given_fields(mut b, given, s.fields())
+            let target = s.target
+            let me = std.meta.push_ty(mut b, .SelfType)
+            let puts: Vec<std.meta.Expr> = []
+            let v = std.meta.local(mut b, "v")
+            for k in 0..s.fields().len() {
+                let f = s.fields()[k]
+                if !has_default(f) { continue }
+                let (part, out) = (std.meta.field_expr(mut b, v, f.name), std.meta.param(mut b, 2u32))
+                puts.push(quote { $keep($part, $k, mut $out) })
+            }
+            let puts = std.meta.block_stmts(mut b, puts)
+            let value = quote { $target { ..$inits } }
+            made.push(std.meta.let_expr(mut b, "v", me, value, puts))
+        }
+        if made.len() > 0 { fns.push(std.meta.ImplFn { name: "defaults", overflow: .Default, body: std.meta.block_stmts(mut b, made) }) }
         std.meta.emit(b, fns)
     } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
 }

@@ -39,7 +39,7 @@ impl<T> Store for Queue<T> {
     fn compact(mut s: Self) -> () { fit(mut s.items) }
     fn memory(s: Self) -> u64 { held(s.items) }
 }
-impl<T: Default + Fields + std.Storable> Save for Queue<T> {
+impl<T: Default + Bytes + Fields + std.Storable> Save for Queue<T> {
     fn save(s: Self, name: str, mut to: Snapshot) -> () {
         let out = std.buf.new<u8>()
         bind.Pack.pack((s.before, s.items.len()), mut out)

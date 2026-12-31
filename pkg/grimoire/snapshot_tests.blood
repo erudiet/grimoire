@@ -163,7 +163,7 @@ test "damaged bytes are refused" {
     }
 }
 /// Bytes with a checksum that fits, whatever is in them.
-priv fn seal(mut bytes: Vec<u8>) {
+pub fn seal(mut bytes: Vec<u8>) {
     let h = std.hash.xxh64(bytes[13..bytes.len()], 0)
     for k in 0..8u64 { bytes[5 + k] = ((h >> (k * 8)) & 255).to_u8() }
 }
@@ -193,8 +193,7 @@ test "a forged save is refused, or is a sound world" (seed: u64, mut t: std.Tape
         }
     }
 }
-test "a save made with 0.3.0 still loads, and is still written the same" {
-    // When this fails, the format has changed: give it a new number, and keep reading this one.
+pub fn made_with_0_3_0() -> Vec<u8> {
     let old: Vec<u8> = []
     for line in [
         "4752494d01944739c4c4e71665011704656e747308656e7469746965730503010101000a67726f75702e626f647904726f7773080100000000000000",
@@ -207,6 +206,11 @@ test "a save made with 0.3.0 still loads, and is still written the same" {
         "000000086e616d65732e697403753634014d046e657773057175657565020000076e6577732e697406656e746974790007726561642e617403753634",
         "010007737465702e6974037536340100",
     ] { let _ = old.push_hex_decoded(line) catch { std.Malformed { .. } => 0 } }
+    old
+}
+test "a save made with 0.3.0 still loads, and is still written the same" {
+    // When this fails, the format has changed: give it a new number, and keep reading this one.
+    let old = made_with_0_3_0()
     let w = old_world()
     assert w.names.put(w.ents.spawn(), 77)
     assert grimoire.snapshot(w, 1)?.bytes() == old
@@ -382,4 +386,98 @@ test "a store can stop or start keeping track without losing a save" {
     let t = grimoire.snapshot(q, 1)?
     let back = t.load<Told>()?
     assert back.a.get(r) == 4 && back.b.get(r) == 5 && back.a.changed(0, 0) == 1
+}
+
+/// Two numbers that are saved as one, by a type that writes itself.
+@derive(Copy, Eq, Default) pub struct Pair<T> { pub a: u8 = 0, pub b: u8 = 0 }
+impl<T> grimoire.Bytes for Pair<T> {
+    fn pack(x: Self, mut out: buf<u8>) -> () { grimoire.Bytes.pack(x.a.to_u16() * 256 + x.b.to_u16(), mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let n = grimoire.Bytes.unpack<u16>(bytes, mut r)?
+        Pair { a: (n >> 8).to_u8(), b: (n & 255).to_u8() }
+    }
+}
+impl<T: grimoire.Fields> grimoire.Fields for Pair<T> { fn shape(mut s: grimoire.Shape) -> () { s.say("pair of "); grimoire.Fields.shape<T>(mut s) } }
+@derive(grimoire.Data, Default) pub struct Holds { pub few: Vec<Pair<u32>> = [], pub one: Pair<bool> }
+test "a type that writes itself says only what its shape is" {
+    let w: grimoire.Res<Holds> = Default.default()
+    w.it.few.push(Pair { a: 1, b: 2 })
+    w.it.one = Pair { b: 9 }
+    let s = grimoire.snapshot(w, 1)?
+    let back = s.load<grimoire.Res<Holds>>()?
+    assert back.it.few[0].a == 1 && back.it.one.b == 9
+    let bare: grimoire.Res<Pair<u8>> = Default.default()
+    bare.it.a = 4
+    let t = grimoire.snapshot(bare, 1)?
+    assert t.load<grimoire.Res<Pair<u8>>>()?.it.a == 4
+    assert why<grimoire.Res<Pair<u16>>>(mut t).contains("pair of u8")
+}
+
+/// Saves what waits, and starts over with the rest, which can't be saved.
+@derive(Default) pub struct Line<T, R> { pub next: Vec<T> = [], pub heard: Vec<R> = [] }
+@derive(Copy, Default) pub struct Secret { pub n: u32 = 0 }
+impl<T: grimoire.Bytes + std.Storable, R: std.Storable> grimoire.Bytes for Line<T, R> {
+    fn pack(x: Self, mut out: buf<u8>) -> () { grimoire.Bytes.pack(x.next, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { .{ next: grimoire.Bytes.unpack<Vec<T>>(bytes, mut r)? } }
+}
+impl<T: grimoire.Bytes + grimoire.Fields + std.Storable, R: std.Storable> grimoire.Fields for Line<T, R> { fn shape(mut s: grimoire.Shape) -> () { s.say("line of "); grimoire.Fields.shape<T>(mut s) } }
+@derive(grimoire.Data, Default) pub struct Desk { pub line: Line<u32, Secret>, pub open: bool = false }
+@derive(grimoire.Data, Default) pub struct Hall { pub desks: Vec<Desk> = [], pub spare: Option<Line<u32, Secret>> = .None }
+test "a type that writes itself may hold what can't be saved" {
+    let w: grimoire.Res<Hall> = Default.default()
+    w.it.desks.push(Desk { line: Line { next: [4, 5], heard: [Secret {}] }, open: true })
+    w.it.spare = .Some(Line { next: [6] })
+    let s = grimoire.snapshot(w, 1)?
+    let back = s.load<grimoire.Res<Hall>>()?
+    assert back.it.desks[0].line.next == [4, 5] && back.it.desks[0].line.heard.is_empty() && back.it.desks[0].open
+    assert back.it.spare is .Some(l) && l.next == [6]
+}
+
+@derive(grimoire.Data, Default) pub struct Letter { pub to: str = "", pub lines: Vec<str> = [], pub seal: Pair<u8> }
+@derive(grimoire.Data, Default) pub struct LetterNow { pub lines: Vec<str> = [], pub to: str = "", pub price: u32 = 2, pub seal: Pair<u8> }
+test "one value, or a list of them, is saved without a world" {
+    let a = Letter { to: "ann", lines: ["hello", "there"], seal: Pair { a: 3 } }
+    let s = grimoire.Snapshot.open(grimoire.snapshot_value(a, 4)?.bytes())?
+    let b = s.load_value<LetterNow>()?
+    assert s.version == 4 && b.to == "ann" && b.lines == ["hello", "there"] && b.price == 2 && b.seal.a == 3
+    let refused = try { let _x = s.load_value<Body>()?; "" } catch { e => "$e" }
+    assert refused.contains("Unknown") && refused.contains("to")
+
+    let all: Vec<Letter> = []
+    for i in 0..3u8 { all.push(Letter { to: "n$i", seal: Pair { b: i } }) }
+    let t = grimoire.snapshot_value(all, 1)?
+    let back = t.load_value<Vec<LetterNow>>()?
+    assert back.len() == 3 && back[2].to == "n2" && back[2].seal.b == 2 && back[2].price == 2
+    let deep = nested(200)
+    let large = try { let _s = grimoire.snapshot_value(deep.it, 1)?; false } catch { grimoire.SaveError.TooLarge { .. } => true, _ => false }
+    assert large
+}
+
+@derive(grimoire.Save, Default) pub struct Member { pub name: grimoire.Res<str>, pub body: grimoire.Res<Body>, pub heard: grimoire.Unsaved<grimoire.Queue<u32>> }
+@derive(grimoire.Save, Default) pub struct Party { pub title: grimoire.Res<str>, pub people: Vec<Member>, pub reserve: Vec<Member> }
+@derive(grimoire.Save, Default) pub struct Silent { pub all: Vec<grimoire.Unsaved<u8>> }
+test "a list of groups is saved like a group" {
+    let w: Party = Default.default()
+    for i in 0..12u32 { w.people.push(Default.default()); w.people[i.to_u64()].name.it = "n$i"; w.people[i.to_u64()].body.it.hp = i }
+    let s = grimoire.snapshot(w, 1)?
+    let p = s.load<Party>()?
+    assert p.people.len() == 12 && p.people[11].name.it == "n11" && p.people[11].body.it.hp == 11 && p.people[1].body.it.hp == 1 && p.reserve.is_empty()
+    assert grimoire.digest(p) == grimoire.digest(w)
+    p.people[3].body.it.hp = 9
+    assert grimoire.differs(w, p) == "people.3.body.hp: 3, not 9"
+    p.people[3].body.it.hp = 3
+    p.reserve.push(Default.default())
+    assert grimoire.differs(w, p).starts_with("reserve: 0 long, not 1\nreserve.0.name: only in the second")
+    // Its groups have names, like any other.
+    let one: Member = Default.default()
+    assert s.fill(mut one, "people.11")? && one.name.it == "n11"
+    // That one was taken out of the snapshot, so in the list it starts as new.
+    let rest = s.load<Party>()?
+    assert rest.people.len() == 12 && rest.people[11].name.it == "" && rest.people[10].name.it == "n10"
+}
+test "a list says how long it is, whatever is in it" {
+    let w: Silent = Default.default()
+    for _ in 0..5 { w.all.push(Default.default()) }
+    let s = grimoire.snapshot(w, 1)?
+    assert s.load<Silent>()?.all.len() == 5
 }

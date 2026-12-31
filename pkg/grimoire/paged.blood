@@ -63,7 +63,7 @@ impl<T> Rows for Paged<T> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.mask, i) }
 }
-impl<T: Default + Fields + std.Storable> Save for Paged<T> {
+impl<T: Default + Bytes + Fields + std.Storable> Save for Paged<T> {
     fn save(s: Self, name: str, mut to: Snapshot) -> () {
         snap_add_rows(mut to, name, s.mask)
         let c = columns_for<T>()

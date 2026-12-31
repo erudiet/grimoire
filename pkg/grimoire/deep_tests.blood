@@ -1,0 +1,201 @@
+// Saves whose types have changed somewhere inside a field.
+namespace grimoire.tests.deep
+
+/// What the game was when it saved.
+@derive(grimoire.Data, Default) pub struct OldItem { pub kind: u32 = 0, pub worth: u16 = 0, pub note: str = "" }
+@derive(grimoire.Data) pub enum OldMood { Calm, Angry { at: OldItem, much: u32 }, Lost(str) }
+@derive(grimoire.Data, Default) pub struct OldTree { pub v: u32 = 0, pub under: Vec<OldTree> = [] }
+@derive(grimoire.Data, Default)
+pub struct OldBag {
+    pub items: Vec<OldItem> = []
+    pub best: Option<OldItem> = .None
+    pub named: Map<str, OldItem> = Map.new()
+    pub pair: (OldItem, bool)
+    pub mood: OldMood = .Calm
+    pub tree: OldTree
+    pub moods: Vec<OldMood> = []
+}
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct OldWorld { pub ents: grimoire.Entities, pub bags: grimoire.Paged<OldBag>, pub sent: grimoire.Queue<OldItem> }
+/// What it is now. `worth` is called `price`, `note` is gone, and `count` and `tags` are new.
+@derive(grimoire.Data, Default) pub struct Tags { pub all: Vec<u32> = [], pub top: u32 = 5, pub on: bool }
+@derive(grimoire.Data, Default) pub struct Item { pub count: u32 = 7, pub price: u16 = 0, pub kind: u32 = 0, pub tags: Tags }
+@derive(grimoire.Data) pub enum Mood { Lost(str), Bored, Calm, Angry { why: str = "none", much: u32, at: Item }, Glad(u8) }
+@derive(grimoire.Data, Default) pub struct Tree { pub leaf: bool = true, pub v: u32 = 0, pub under: Vec<Tree> = [] }
+@derive(grimoire.Data, Default)
+pub struct Bag {
+    pub items: Vec<Item> = []
+    pub best: Option<Item> = .None
+    pub named: Map<str, Item> = Map.new()
+    pub pair: (Item, bool)
+    pub mood: Mood = .Bored
+    pub tree: Tree
+    pub moods: Vec<Mood> = []
+}
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct World { pub ents: grimoire.Entities, pub bags: grimoire.Packed<Bag>, pub sent: grimoire.Queue<Item> }
+
+priv fn item(kind: u32) -> OldItem { OldItem { kind, worth: 300, note: "n$kind" } }
+priv fn saved() -> grimoire.Snapshot fails { grimoire.SaveError } {
+    let w: OldWorld = Default.default()
+    let (a, b) = (w.ents.spawn(), w.ents.spawn())
+    let named: Map<str, OldItem> = Map.new()
+    let _ = named.put("x", item(3))
+    let _ = named.put("y", item(4))
+    w.bags.put(a, Default.default())
+    w.bags.put(b, OldBag {
+        items: [item(1), item(2)], best: .Some(item(9)), named: move named, pair: (item(5), true), mood: .Angry { at: item(6), much: 70_000 },
+        tree: OldTree { v: 1, under: [OldTree { v: 2, under: [OldTree { v: 3 }] }, OldTree { v: 4 }] }, moods: [.Lost("way"), .Calm],
+    })
+    w.sent.send(item(8))
+    grimoire.Snapshot.open(grimoire.snapshot(w, 1)?.bytes())?
+}
+priv const PLACES: [str; 7] = ["bags.items", "bags.best", "bags.named.value", "bags.pair.0", "bags.mood.Angry.at", "bags.moods.Angry.at", "sent"]
+priv fn why(mut s: grimoire.Snapshot) -> str { try { let _w = s.load<World>()?; "none" } catch { e => "$e" } }
+/// An item that came through, with what is new in it.
+priv fn same(i: Item, kind: u32) -> bool { i.kind == kind && i.price == 300 && i.count == 7 && i.tags.top == 5 && !i.tags.on && i.tags.all.is_empty() }
+
+test "fields inside a field are matched by name" {
+    let s = saved()?
+    for p in PLACES { assert s.rename("$p.worth", "$p.price") && s.forget("$p.note") }
+    // It can be put away again in between.
+    let t = grimoire.Snapshot.open(s.bytes())?
+    let w = t.load<World>()?
+    let at = grimoire.Cursor.new()
+    let (.Some(a), .Some(b)) = (at.next(w.bags), at.next(w.bags)) else { assert false; return }
+    let (x, y) = (w.bags.at(a), w.bags.at(b))
+    assert x.items.is_empty() && x.best is .None && x.mood is .Calm && x.tree.leaf && x.pair.0.count == 7
+    assert y.items.len() == 2 && same(y.items[0], 1) && same(y.items[1], 2)
+    assert y.best is .Some(i) && same(i, 9)
+    assert y.named.len() == 2 && same(y.named.get("x")?, 3) && same(y.named.get("y")?, 4)
+    assert same(y.pair.0, 5) && y.pair.1
+    assert y.mood is .Angry { why, much: 70_000, at } && why == "none" && same(at, 6)
+    assert y.tree.v == 1 && y.tree.under[0].under[0].v == 3 && y.tree.under[0].under[0].leaf && y.tree.under[1].v == 4
+    assert y.moods.len() == 2 && y.moods[0] is .Lost(way) && way == "way" && y.moods[1] is .Calm
+    assert w.sent.len() == 1 && same(w.sent.all()[0], 8)
+    assert why(mut t) == "none"
+}
+
+test "what is gone or has changed inside a field is named in full" {
+    let s = saved()?
+    assert why(mut s).contains("Unknown") && why(mut s).contains("bags.items.worth")
+    for p in PLACES { let _ = s.rename("$p.worth", "$p.price") }
+    assert why(mut s).contains("Unknown") && why(mut s).contains("bags.items.note")
+    // A path that isn't there, a name that would move it elsewhere, and one that is gone already.
+    assert !s.forget("bags.items.nothing")
+    let t = saved()?
+    assert !t.rename("bags.items.worth", "bags.best.price") && !t.rename("bags.nobody.worth", "bags.nobody.x")
+    assert t.forget("bags.items.note") && !t.forget("bags.items.note") && !t.forget("bags.mood.Calm")
+}
+
+@derive(grimoire.Data, Default) pub struct In<T: Default + grimoire.Bytes + grimoire.Fields + std.Storable> { pub x: T, pub y: u8 = 1 }
+@derive(grimoire.Data, Default) pub struct Wide<T: Default + grimoire.Bytes + grimoire.Fields + std.Storable> { pub y: u8 = 1, pub x: T }
+priv fn trouble<W: Default + grimoire.Save + std.Storable>(mut s: grimoire.Snapshot) -> str { try { let _w = s.load<W>()?; "none" } catch { e => "$e" } }
+test "a type that really changed is refused, whether or not there are values of it" {
+    let w: grimoire.Res<In<Vec<(u8, In<u32>)>>> = Default.default()
+    let s = grimoire.snapshot(w, 1)?
+    for full in [false, true] {
+        if full { w.it.x.push((1, In { x: 9 })); s = grimoire.snapshot(w, 1)? }
+        let e = trouble<grimoire.Res<In<Vec<(u8, In<i32>)>>>>(mut s)
+        assert e.contains("Changed") && e.contains("name: x.1.x,") && e.contains("u32") && e.contains("i32")
+    }
+    let t = s.load<grimoire.Res<In<Vec<(u8, Wide<u32>)>>>>()?
+    assert t.it.x[0].0 == 1 && t.it.x[0].1.x == 9 && t.it.x[0].1.y == 1
+}
+
+@derive(grimoire.Data) pub enum Way { In, Out }
+@derive(grimoire.Data, Default) pub struct Door { pub wide: u32 = 0 }
+@derive(grimoire.Data, Default) pub struct DoorSet { pub wide: u32 = 0, pub way: Way = .Out }
+@derive(grimoire.Data) pub struct DoorBare { pub wide: u32 = 0, pub way: Way }
+@derive(grimoire.Save, Default) pub struct House { pub doors: grimoire.Res<Vec<Door>> }
+@derive(grimoire.Save, Default) pub struct HouseSet { pub doors: grimoire.Res<Vec<DoorSet>> }
+@derive(grimoire.Save, Default) pub struct HouseBare { pub doors: grimoire.Res<Vec<DoorBare>> }
+test "a new field that has no default anywhere is named" {
+    let w: House = Default.default()
+    w.doors.it.push(Door { wide: 3 })
+    let s = grimoire.snapshot(w, 1)?
+    let h = s.load<HouseSet>()?
+    assert h.doors.it[0].wide == 3 && h.doors.it[0].way is .Out
+    assert trouble<HouseBare>(mut s).contains("NoDefault") && trouble<HouseBare>(mut s).contains("doors.it.way")
+}
+
+/// Three bytes, by its own hand.
+@derive(Copy, Default) pub struct Rgb { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0 }
+impl grimoire.Bytes for Rgb {
+    fn pack(x: Self, mut out: buf<u8>) -> () { grimoire.Bytes.pack([x.r, x.g, x.b], mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { let c = grimoire.Bytes.unpack<[u8; 3]>(bytes, mut r)?; Rgb { r: c[0], g: c[1], b: c[2] } }
+}
+impl grimoire.Fields for Rgb { fn shape(mut s: grimoire.Shape) -> () { s.say("red green, blue") } }
+@derive(Copy, Default) pub struct Ink { pub n: u8 = 0 }
+impl grimoire.Bytes for Ink {
+    fn pack(x: Self, mut out: buf<u8>) -> () { grimoire.Bytes.pack(x.n, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { Ink { n: grimoire.Bytes.unpack<u8>(bytes, mut r)? } }
+}
+impl grimoire.Fields for Ink { fn shape(mut s: grimoire.Shape) -> () { s.say("ink") } }
+@derive(grimoire.Data, Default) pub struct Coat { pub old: Rgb, pub warm: bool = false, pub skin: Rgb }
+@derive(grimoire.Data, Default) pub struct CoatNow { pub skin: Rgb, pub size: u32 = 2, pub warm: bool = false, pub lining: Rgb = Rgb { r: 1 } }
+@derive(grimoire.Data, Default) pub struct CoatInk { pub old: Rgb, pub skin: Rgb, pub ink: Ink }
+@derive(grimoire.Data, Default) pub struct CoatBare { pub old: Rgb, pub warm: bool = false }
+test "a type that writes itself goes along with what is around it" {
+    let w: grimoire.Res<Vec<Coat>> = Default.default()
+    for i in 0..3u8 { w.it.push(Coat { old: Rgb { g: i }, warm: true, skin: Rgb { b: i + 10 } }) }
+    let s = grimoire.snapshot(w, 1)?
+    assert s.forget("it.old")
+    let c = s.load<grimoire.Res<Vec<CoatNow>>>()?
+    assert c.it.len() == 3 && c.it[2].skin.b == 12 && c.it[2].warm && c.it[2].size == 2 && c.it[2].lining.r == 1
+    let t = grimoire.snapshot(w, 1)?
+    assert t.forget("it.warm") && trouble<grimoire.Res<Vec<CoatInk>>>(mut t).contains("it.ink")
+    // Nothing in the game knows how long an ink is any more.
+    let ink: grimoire.Res<Vec<CoatInk>> = Default.default()
+    ink.it.push(CoatInk { old: Rgb {}, skin: Rgb {}, ink: Ink {} })
+    let u = grimoire.snapshot(ink, 1)?
+    assert u.forget("it.ink") && u.forget("it.skin")
+    assert trouble<grimoire.Res<Vec<CoatBare>>>(mut u).contains("Changed") && trouble<grimoire.Res<Vec<CoatBare>>>(mut u).contains("it.ink")
+}
+
+@derive(grimoire.Data, Default) pub struct Rang {}
+@derive(grimoire.Data, Default) pub struct Loud { pub times: u32 = 3 }
+@derive(grimoire.Data, Default) pub struct Bell { pub rang: Rang, pub each: Vec<Rang> = [] }
+@derive(grimoire.Data, Default) pub struct BellNow { pub rang: Loud, pub each: Vec<Loud> = [] }
+test "values that took no room can be given fields" {
+    let w: grimoire.Queue<Bell> = Default.default()
+    for _ in 0..3 { w.send(Bell { rang: Rang {}, each: [Rang {}, Rang {}] }) }
+    let s = grimoire.snapshot(w, 1)?
+    let q = s.load<grimoire.Queue<BellNow>>()?
+    assert q.len() == 3
+    for i in 0..3u64 { assert q.all()[i].rang.times == 3 && q.all()[i].each.len() == 2 && q.all()[i].each[1].times == 3 }
+}
+
+@derive(grimoire.Data) pub enum LaterMood { Bored { by: str = "rain" }, Calm, Lost(str), Angry { rage: u32, at: grimoire.Entity, since: u64 = 9 } }
+@derive(grimoire.Data, Default) pub struct LaterBody { pub hp: u32 = 0, pub speed: f32 = 0.0, pub mood: LaterMood = .Calm, pub bag: Vec<(u32, Option<str>)> = [] }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct Later { pub ents: grimoire.Entities, pub body: grimoire.Paged<LaterBody> }
+test "a save made with 0.3.0 loads when what is inside a field has changed since" {
+    let s = grimoire.Snapshot.open(grimoire.tests.saves.made_with_0_3_0())?
+    assert s.rename("group.body.mood.Angry.much", "group.body.mood.Angry.rage") && s.rename("group.body", "body")
+    for gone in ["group", "asleep", "ends", "hates", "part_of", "score", "names", "news", "read", "step"] { assert s.forget(gone) }
+    let w = s.load<Later>()?
+    let at = grimoire.Cursor.new()
+    let .Some(a) = at.next(w.body) else { assert false; return }
+    assert w.body.at(a).hp == 12 && w.body.at(a).bag == [(1, .None)]
+    assert w.body.at(a).mood is .Angry { rage: 3, at, since: 9 } && w.ents.find(at).is_some()
+}
+
+test "a forged save of older types is refused, or is a sound world" (_seed: u64, mut t: std.Tape) {
+    let s = saved()?
+    for p in PLACES { let _ = s.rename("$p.worth", "$p.price"); let _ = s.forget("$p.note") }
+    let good = s.bytes()
+    for _ in 0..60 {
+        let bad = good.clone()
+        for _ in 0..1 + t.pick(3) {
+            let i = 13 + t.pick(bad.len() - 13)
+            if t.pick(2) == 0 { bad[i] = t.pick(256).to_u8() } else { bad[i] ^= (1u64 << t.pick(8)).to_u8() }
+        }
+        grimoire.tests.saves.seal(mut bad)
+        let got: Option<World> = try { let f = grimoire.Snapshot.open(bad)?; .Some(f.load<World>()?) } catch { _ => .None }
+        if got is .Some(w) {
+            let again: Option<World> = try { let f = grimoire.snapshot(w, 1)?; .Some(f.load<World>()?) } catch { _ => .None }
+            assert again is .Some(x) && grimoire.digest(x) == grimoire.digest(w)
+        }
+    }
+}

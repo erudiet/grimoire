@@ -1,0 +1,342 @@
+// Where two worlds differ, for when their digests do.
+namespace grimoire
+
+/// Says where two worlds differ, one difference to a line, or `""` when their digests are the same. After ten it says
+/// `and more`. It is slow, and costs nothing until you call it.
+///
+///     assert grimoire.differs(a, b) == ""
+///
+///     fight.fighters.mood.Angry.much of 3v1: 7, not 8
+///     asleep of 5v3: only in the second
+///
+/// `3v1` is an `Entity`: row 3, at age 1.
+pub fn differs<W: Save>(a: W, b: W) -> str { told(a).differs(told(b)) }
+priv fn told<W: Save>(w: W) -> Snapshot { let s = Snapshot { telling: true }; Save.save(w, "", mut s); s }
+/// The same for two snapshots. Of a type with its own `Bytes` it can only say that it differs, and from which byte.
+pub fn Snapshot.differs(a: Snapshot, b: Snapshot) -> str {
+    let lines: Vec<str> = []
+    let ages = (ages_in(a), ages_in(b))
+    for p in 0..a.pieces.len() {
+        if lines.len() > SAID { break }
+        let name = a.pieces[p].name.clone()
+        let .Some(q) = named(b, name) else { lines.push("${shown(name)}: only in the first"); continue }
+        if a.pieces[p].bytes.view_of() == b.pieces[q].bytes.view_of() { continue }
+        let before = lines.len()
+        let sure = try { tell_piece(a, b, p, q, ages, mut lines)? } catch { std.Malformed { .. } => false }
+        // Always say something about bytes that differ, or it wouldn't agree with the digest.
+        if !sure && lines.len() == before { lines.push("${shown(name)}: differs from byte ${first_other(a.pieces[p].bytes.view_of(), b.pieces[q].bytes.view_of())}") }
+    }
+    for q in b.pieces { if lines.len() <= SAID && named(a, q.name).is_none() { lines.push("${shown(q.name)}: only in the second") } }
+    if lines.is_empty() && a.digest() != b.digest() { return "the stores are in another order" }
+    if lines.len() > SAID { lines.truncate(SAID); lines.push("and more") }
+    std.text.join(lines, "\n")
+}
+priv const SAID: u64 = 10
+/// Values longer than this are cut.
+priv const WIDE: u64 = 80
+
+priv fn named(s: Snapshot, name: str) -> Option<u64> { s.pieces.find_index({ p => p.name == name }) }
+/// A name without the `it` of a value that is saved whole.
+priv fn shown(name: str) -> str { if name.ends_with(".it") { name[0..name.len() - 3].clone() } else { name.clone() } }
+/// The store a field belongs to.
+priv fn owner(name: str) -> str {
+    let end: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '.' { end = i } }
+    name[0..end].clone()
+}
+priv fn first_other(a: [u8], b: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < a.len && i < b.len && a[i] == b[i] { i += 1 }
+    i
+}
+priv fn ages_in(s: Snapshot) -> Vec<u32> {
+    let .Some(p) = s.pieces.find_index({ p => p.shape == "entities" }) else { return [] }
+    let bytes = s.pieces[p].bytes.view_of()
+    let r = reader_of(bytes)
+    try { bind.Pack.unpack<Vec<u32>>(bytes, mut r)? } catch { std.Malformed { .. } => [] }
+}
+priv fn who(ages: (Vec<u32>, Vec<u32>), row: u64) -> str {
+    if row < ages.0.len() && ages.0[row] & 1 == 1 { return "${row}v${ages.0[row]}" }
+    if row < ages.1.len() && ages.1[row] & 1 == 1 { return "${row}v${ages.1[row]}" }
+    "row $row"
+}
+
+/// Says what is different about two pieces with one name. Gives whether another piece says the rest.
+priv fn tell_piece(a: Snapshot, b: Snapshot, p: u64, q: u64, ages: (Vec<u32>, Vec<u32>), mut lines: Vec<str>) -> bool fails { std.Malformed } {
+    let (x, y) = (a.pieces[p].bytes.view_of(), b.pieces[q].bytes.view_of())
+    let name = shown(a.pieces[p].name)
+    let shape = a.pieces[p].shape.clone()
+    if shape != b.pieces[q].shape { lines.push("$name: $shape, not ${b.pieces[q].shape}"); return true }
+    match shape {
+        "entities" => {
+            for i in 0..std.num.max(ages.0.len(), ages.1.len()) {
+                let (was, now) = (life(ages.0, i), life(ages.1, i))
+                if was != now && lines.len() <= SAID { lines.push("$name row $i: $was, not $now") }
+            }
+            let (was, now) = (free_rows(x)?, free_rows(y)?)
+            if ages.0 == ages.1 { lines.push("$name: free rows ${cut(was)}, not ${cut(now)}") }
+        }
+        "rows" | "links" => {
+            let (was, now) = (keys_of(a, a.pieces[p].name)?, keys_of(b, a.pieces[p].name)?)
+            for k in was.all { if !now.at.contains(k) && lines.len() <= SAID { lines.push("$name${was.label(k, ages)}: only in the first") } }
+            for k in now.all { if !was.at.contains(k) && lines.len() <= SAID { lines.push("$name${now.label(k, ages)}: only in the second") } }
+            for i in 0..was.places.len() {
+                let k = was.all[i]
+                let .Some(j) = now.at.lookup(k) else { continue }
+                if was.places[i] != now.places[j] && lines.len() <= SAID { lines.push("$name${was.label(k, ages)}: place ${was.places[i]} among the links to it, not ${now.places[j]}") }
+            }
+        }
+        "queue" => {
+            let ((gone, len), (gone_now, len_now)) = (unpack_all<(u64, u64)>(x)?, unpack_all<(u64, u64)>(y)?)
+            if gone != gone_now { lines.push("$name: $gone cleared, not $gone_now") }
+            if len != len_now { lines.push("$name: $len long, not $len_now") }
+        }
+        "list" => lines.push("$name: ${unpack_all<u64>(x)?} long, not ${unpack_all<u64>(y)?}")
+        "marks" => {
+            let store = a.pieces[p].name[0..a.pieces[p].name.len() - "#marks".len()].clone()
+            let ((last, was), (last_now, now)) = (marks_in(x)?, marks_in(y)?)
+            if last != last_now { lines.push("$store: write $last, not $last_now") }
+            let none: u64 = 0
+            was.for_each { row, n => if now.lookup(row) != .Some(n) && lines.len() <= SAID { lines.push("$store of ${who(ages, row)}: write $n, not ${now.lookup(row) ?? none}") } }
+            now.for_each { row, n => if !was.contains(row) && lines.len() <= SAID { lines.push("$store of ${who(ages, row)}: write 0, not $n") } }
+        }
+        _ => {
+            let of = owner(a.pieces[p].name)
+            let (was, now) = (keys_of(a, of)?, keys_of(b, of)?)
+            let (s, t) = (side(a, p), side(b, q))
+            let (from, to) = (s.starts(x)?, t.starts(y)?)
+            if from.len() != was.all.len() || to.len() != now.all.len() { return false }
+            let field = a.pieces[p].name[std.num.min(of.len(), name.len())..name.len()].clone()
+            for i in 0..was.all.len() {
+                let .Some(j) = now.at.lookup(was.all[i]) else { continue }
+                s.go(from[i])
+                t.go(to[j])
+                let label = was.label(was.all[i], ages)
+                if was.queue { tell(mut s, mut t, 0, x, y, "$of$label$field", "", mut lines)? } else { tell(mut s, mut t, 0, x, y, name, label, mut lines)? }
+                if lines.len() > SAID { return true }
+            }
+            // Where there are other rows, the store itself has said so.
+            return was.all != now.all
+        }
+    }
+    false
+}
+priv fn life(ages: Vec<u32>, i: u64) -> str {
+    let age = if i < ages.len() { ages[i] } else { 0 }
+    if age == 0 { "never used" } else if age & 1 == 1 { "${i}v$age" } else { "free at age $age" }
+}
+priv fn free_rows(bytes: [u8]) -> str fails { std.Malformed } {
+    let r = reader_of(bytes)
+    let _ = bind.Pack.unpack<Vec<u32>>(bytes, mut r)?
+    let all = bind.Pack.unpack<Vec<u32>>(bytes, mut r)?
+    std.text.join([ "$i" for i in all ], " ")
+}
+priv fn marks_in(bytes: [u8]) -> (u64, Map<u64, u64>) fails { std.Malformed } {
+    let r = reader_of(bytes)
+    let last = bind.Pack.unpack<u64>(bytes, mut r)?
+    let all: Map<u64, u64> = Map.new()
+    while r.at < bytes.len {
+        let row = bind.Pack.unpack<u64>(bytes, mut r)?
+        let ago = bind.Pack.unpack<u64>(bytes, mut r)?
+        if ago > last { fail std.Malformed { at: r.at } }
+        let _ = all.put(row, last - ago)
+    }
+    (last, move all)
+}
+
+/// Whose values a store holds, in the order they are written: rows, links by both ends, or places in a queue.
+priv struct Keys { all: Vec<u64> = [], at: Map<u64, u64> = Map.new(), places: Vec<u32> = [], rows: bool = false, links: bool = false, queue: bool = false }
+priv fn keys_of(s: Snapshot, store: str) -> Keys fails { std.Malformed } {
+    let k = Keys {}
+    let p = named(s, store) ?? NO
+    match if p == NO { "" } else { s.pieces[p].shape } {
+        "rows" => {
+            k.rows = true
+            let bytes = s.pieces[p].bytes.view_of()
+            for i in 0..bytes.len / 8 {
+                let left = std.bytes.load_u64_le(bytes, i * 8)
+                while left != 0 { k.all.push((i << 6) + left.trailing_zeros()); left &= left - 1 }
+            }
+        }
+        "links" => {
+            k.links = true
+            for (from, to, place) in unpack_links(s.pieces[p].bytes.view_of())? { k.all.push(from.to_u64() << 32 | to.to_u64()); k.places.push(place) }
+        }
+        "queue" => {
+            k.queue = true
+            let (_, len) = unpack_all<(u64, u64)>(s.pieces[p].bytes.view_of())?
+            let most = BARE
+            for q in s.pieces { most += q.bytes.len() }
+            if len > most { fail std.Malformed { at: 0 } }
+            for i in 0..len { k.all.push(i) }
+        }
+        _ => k.all.push(0)
+    }
+    for i in 0..k.all.len() { let _ = k.at.put(k.all[i], i) }
+    k
+}
+priv fn Keys.label(k: Keys, key: u64, ages: (Vec<u32>, Vec<u32>)) -> str {
+    if k.rows { return " of ${who(ages, key)}" }
+    if k.links { return " from ${who(ages, key >> 32)} to ${who(ages, key & 0xffff_ffff)}" }
+    if k.queue { "[$key]" } else { "" }
+}
+
+/// One of the two pieces, and how far it has been read.
+priv struct Side { t: Tree, sizes: Vec<u64>, next: u64 = 0, r: bind.Reader }
+priv fn side(s: Snapshot, p: u64) -> Side {
+    let known = Known {}
+    for w in s.pieces[p].words { known.types.push(Type { at: NO, words: .Some(w.clone()), pass: { _, mut _ => false }, defaults: { _, _, mut _ => false } }) }
+    Side { t: tree(s.pieces[p].shape, move known), sizes: s.pieces[p].sizes.clone(), r: reader_of(s.pieces[p].bytes.view_of()) }
+}
+/// What `differs` has to know of the types that write themselves: their words, and the size of each of their values.
+priv fn own_sizes<T: Bytes + Fields>(k: u64, bytes: [u8]) -> (Vec<str>, Vec<u64>) {
+    let s = Side { t: tree_of<T>(k), sizes: [], r: reader_of(bytes) }
+    while s.r.at < bytes.len { let _ = s.show(0, bytes) catch { std.Malformed { .. } => break } }
+    let words: Vec<str> = []
+    for y in s.t.known.types { if y.words is .Some(w) { words.push(w.clone()) } }
+    (move words, s.sizes.clone())
+}
+/// Where each value begins, and how many before it write themselves.
+priv fn Side.starts(mut s: Side, bytes: [u8]) -> Vec<(u64, u64)> fails { std.Malformed } {
+    let all: Vec<(u64, u64)> = []
+    while s.r.at < bytes.len {
+        all.push((s.r.at, s.next))
+        let _ = s.show(0, bytes)?
+        if s.r.at == all[all.len() - 1].0 { fail std.Malformed { at: s.r.at } }
+    }
+    all
+}
+priv fn Side.go(mut s: Side, to: (u64, u64)) { s.r.at = to.0; s.next = to.1 }
+priv fn cut(s: str) -> str { if s.len() <= WIDE { s.clone() } else { "${s[0..s.floor_char_boundary(WIDE)]}.." } }
+/// Reads one value and says what it is.
+priv fn Side.show(mut s: Side, n: u64, bytes: [u8]) -> str fails { std.Malformed } { let out = ""; s.write(n, bytes, mut out)?; cut(out) }
+priv fn Side.write(mut s: Side, n: u64, bytes: [u8], mut out: str) fails { std.Malformed } {
+    // The rest is only gone past.
+    let full = out.len() > WIDE
+    match s.t.nodes[n].kind {
+        .Byte => { let b = bind.byte(bytes, mut s.r)?; if !full { out.push(if words_of(s.t, n) == "u8" { "$b" } else if b == 0 { "false" } else { "true" }) } }
+        .Number => if s.t.text.byte(s.t.nodes[n].at) == 'i' { let v = bind.Pack.unpack<i64>(bytes, mut s.r)?; if !full { out.push("$v") } } else { let v = bind.Pack.unpack<u64>(bytes, mut s.r)?; if !full { out.push("$v") } }
+        .Real => if s.t.nodes[n].many == 4 { let v = bind.Pack.unpack<f32>(bytes, mut s.r)?; if !full { out.push("$v") } } else { let v = bind.Pack.unpack<f64>(bytes, mut s.r)?; if !full { out.push("$v") } }
+        .Text => { let v = bind.Pack.unpack<str>(bytes, mut s.r)?; if !full { out.push("\"${cut(v)}\"") } }
+        .Who => { let v = bind.Pack.unpack<Entity>(bytes, mut s.r)?; if !full { out.push("$v") } }
+        .Maybe => if some(bytes, mut s.r)? { bind.enter(mut s.r)?; s.write(s.t.nodes[n].kids[0], bytes, mut out)?; bind.leave(mut s.r) } else { out.push("none") }
+        .List | .Map => {
+            let len = bind.Pack.unpack<u64>(bytes, mut s.r)?
+            bind.enter(mut s.r)?
+            out.push("[")
+            for i in 0..len {
+                let (start, before) = (s.r.at, bind.remaining_budget(s.r))
+                if i > 0 && !full { out.push(", ") }
+                for k in 0..s.t.nodes[n].kids.len() { if k > 0 { out.push(": ") }; s.write(s.t.nodes[n].kids[k], bytes, mut out)? }
+                one_more(mut s.r, start, before)?
+            }
+            out.push("]")
+            bind.leave(mut s.r)
+        }
+        .Row => {
+            let kids = s.t.nodes[n].kids.len()
+            out.push("(")
+            for i in 0..s.t.nodes[n].many * kids { if i > 0 { out.push(", ") }; s.write(s.t.nodes[n].kids[i % kids], bytes, mut out)? }
+            out.push(")")
+        }
+        .Struct => {
+            bind.enter(mut s.r)?
+            if !s.t.nodes[n].kids.is_empty() {
+                out.push("{")
+                for k in 0..s.t.nodes[n].kids.len() { out.push("${if k > 0 { ", " } else { "" }}${s.t.nodes[n].names[k].text} "); s.write(s.t.nodes[n].kids[k], bytes, mut out)? }
+                out.push("}")
+            }
+            bind.leave(mut s.r)
+        }
+        .Enum => {
+            let v = variant(s.t, n, bytes, mut s.r)?
+            let kid = s.t.nodes[n].kids[v]
+            out.push(s.t.nodes[n].names[v].text)
+            if !s.t.nodes[kid].kids.is_empty() { out.push(" ") }
+            s.write(kid, bytes, mut out)?
+        }
+        .Own => {
+            let y = s.t.nodes[n].known
+            if s.t.known.types[y].at != NO {
+                let (from, pass) = (s.r.at, s.t.known.types[y].pass)
+                if !pass(bytes, mut s.r) { fail std.Malformed { at: from } }
+                s.sizes.push(s.r.at - from)
+                return
+            }
+            if s.next >= s.sizes.len() || s.sizes[s.next] > bytes.len - s.r.at { fail std.Malformed { at: s.r.at } }
+            out.push("bytes")
+            for i in 0..std.num.min(s.sizes[s.next], WIDE) { out.push(" "); out.push(std.text.to_hex([bytes[s.r.at + i]])) }
+            s.r.at += s.sizes[s.next]
+            s.next += 1
+        }
+        .Unknown => fail std.Malformed { at: s.r.at }
+    }
+}
+/// Goes into two values of one type together, down to where they differ.
+priv fn tell(mut a: Side, mut b: Side, n: u64, x: [u8], y: [u8], path: str, of: str, mut lines: Vec<str>) fails { std.Malformed } {
+    if lines.len() > SAID { return }
+    match a.t.nodes[n].kind {
+        .Struct => {
+            bind.enter(mut a.r)?
+            bind.enter(mut b.r)?
+            for k in 0..a.t.nodes[n].kids.len() { tell(mut a, mut b, a.t.nodes[n].kids[k], x, y, "$path.${a.t.nodes[n].names[k].text}", of, mut lines)? }
+            bind.leave(mut a.r)
+            bind.leave(mut b.r)
+            return
+        }
+        .Row => {
+            let kids = a.t.nodes[n].kids.len()
+            for i in 0..a.t.nodes[n].many * kids { tell(mut a, mut b, a.t.nodes[n].kids[i % kids], x, y, if kid_name(a.t, n, 0) == "" { "$path[$i]" } else { "$path.$i" }, of, mut lines)? }
+            return
+        }
+        .List | .Map => {
+            let (len, len_now) = (bind.Pack.unpack<u64>(x, mut a.r)?, bind.Pack.unpack<u64>(y, mut b.r)?)
+            bind.enter(mut a.r)?
+            bind.enter(mut b.r)?
+            let last = a.t.nodes[n].kids.len() - 1
+            for i in 0..std.num.max(len, len_now) {
+                let (at, at_now, left, left_now) = (a.r.at, b.r.at, bind.remaining_budget(a.r), bind.remaining_budget(b.r))
+                if i >= len { let _ = b.show_item(n, y)? } else if i >= len_now { let _ = a.show_item(n, x)? } else {
+                    let name = "$i"
+                    if last == 1 {
+                        let (key, key_now) = (a.show(a.t.nodes[n].kids[0], x)?, b.show(a.t.nodes[n].kids[0], y)?)
+                        if x[at..a.r.at] != y[at_now..b.r.at] { lines.push("$path entry $i$of: $key, not $key_now") }
+                        name = move key
+                    }
+                    tell(mut a, mut b, a.t.nodes[n].kids[last], x, y, "$path[$name]", of, mut lines)?
+                }
+                if i < len { one_more(mut a.r, at, left)? }
+                if i < len_now { one_more(mut b.r, at_now, left_now)? }
+            }
+            bind.leave(mut a.r)
+            bind.leave(mut b.r)
+            if len != len_now { lines.push("$path$of: $len long, not $len_now") }
+            return
+        }
+        .Maybe => {
+            // Look first, because the value is only gone into when both have one.
+            if a.r.at < x.len && b.r.at < y.len && x[a.r.at] == 1 && y[b.r.at] == 1 {
+                a.r.at += 1
+                b.r.at += 1
+                bind.enter(mut a.r)?
+                bind.enter(mut b.r)?
+                tell(mut a, mut b, a.t.nodes[n].kids[0], x, y, path, of, mut lines)?
+                bind.leave(mut a.r)
+                bind.leave(mut b.r)
+                return
+            }
+        }
+        .Enum => {
+            let (r, q) = (a.r, b.r)
+            let (v, w) = (variant(a.t, n, x, mut a.r)?, variant(b.t, n, y, mut b.r)?)
+            if v == w { tell(mut a, mut b, a.t.nodes[n].kids[v], x, y, "$path.${a.t.nodes[n].names[v].text}", of, mut lines)?; return }
+            a.r = r
+            b.r = q
+        }
+        _ => {}
+    }
+    let (at, at_now) = (a.r.at, b.r.at)
+    let (was, now) = (a.show(n, x)?, b.show(n, y)?)
+    if x[at..a.r.at] != y[at_now..b.r.at] { lines.push("$path$of: $was, not $now") }
+}
+priv fn Side.show_item(mut s: Side, n: u64, bytes: [u8]) -> str fails { std.Malformed } { let out = ""; for k in s.t.nodes[n].kids { s.write(k, bytes, mut out)? }; out }

@@ -109,7 +109,7 @@ impl<T> Rows for Tracked<T> {
     @inline fn words(s: Self) -> u64 { s.newest.len() }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.rows, i) }
 }
-impl<T: Default + Fields + std.Storable> Save for Tracked<T> {
+impl<T: Default + Bytes + Fields + std.Storable> Save for Tracked<T> {
     fn save(s: Self, name: str, mut to: Snapshot) -> () {
         Save.save(s.rows, name, mut to)
         let out = std.buf.new<u8>()

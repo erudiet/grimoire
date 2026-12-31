@@ -269,7 +269,7 @@ impl<T, R> Rows for Links<T, R> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.outs) }
     @inline fn bits(s: Self, i: u64) -> u64 { Rows.bits(s.outs, i) }
 }
-impl<T: Default + Fields + std.Storable, R> Save for Links<T, R> {
+impl<T: Default + Bytes + Fields + std.Storable, R> Save for Links<T, R> {
     /// By source, each with its links in order, and with every link its place in the order of its target.
     fn save(s: Self, name: str, mut to: Snapshot) -> () {
         let place: Vec<u32> = Vec.filled(s.edges.len(), 0)

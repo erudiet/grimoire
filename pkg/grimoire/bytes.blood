@@ -167,19 +167,13 @@ impl<T: Bytes> Bytes for [T; 16] {
     fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { [Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?, Bytes.unpack<T>(bytes, mut r)?] }
 }
 
-/// Whether Blood's own deriver refuses a type, although it can be written.
-priv fn needs_ours(s: std.meta.Schema, t: std.meta.Ty) -> bool {
-    match std.meta.ty_node(s, t) {
-        .Array { .. } => true
-        .Tuple { items } => items.len() > 3 || items.any({ x => needs_ours(s, x) })
-        .Named { args, .. } => args.any({ x => needs_ours(s, x) })
-        _ => false
-    }
-}
-/// Blood's own deriver does everything but fixed arrays and long tuples. This writes structs with those.
+/// Blood's own deriver looks into every type, so it refuses fixed arrays, long tuples and a type that writes itself but
+/// holds what can't be saved. This writes the structs that have those.
 @budget(max_steps: 4000000)
 pub fn grimoire.derive_bytes(s: std.meta.Schema) -> std.meta.DerivePlan {
-    if !s.fields().any({ f => needs_ours(s, f.ty) }) { return bind.derive_pack(s) }
+    let theirs = bind.derive_pack(s)
+    let refused = match theirs { std.meta.DerivePlan.Refuse { .. } => true, _ => false }
+    if !refused || s.fields().is_empty() { return theirs }
     try {
         let b = std.meta.builder(s)
         let put = std.meta.declared_use(s, "grimoire.pack_part")?

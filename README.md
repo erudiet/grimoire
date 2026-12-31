@@ -25,7 +25,7 @@ You need Blood 0.0.28. Make a new game and add Grimoire to it.
 ```sh
 blood new hello
 cd hello
-blood pkg add github:erudiet/grimoire@v0.6.0 --path pkg/grimoire
+blood pkg add github:erudiet/grimoire@v0.7.0 --path pkg/grimoire
 ```
 
 Put this program in `main.blood`. It gives three entities a position and a velocity.
@@ -72,7 +72,7 @@ Start it with `blood run`. The first entity stays put.
 For the examples that follow, add [the grid](#find-nearby-entities) as well.
 
 ```sh
-blood pkg add github:erudiet/grimoire@v0.6.0 --path pkg/grimoire_grid
+blood pkg add github:erudiet/grimoire@v0.7.0 --path pkg/grimoire_grid
 ```
 
 ## Build a world
@@ -404,12 +404,13 @@ pub fn load(bytes: [u8]) -> Town fails { grimoire.SaveError } {
 pub fn same(a: Town, b: Town) -> bool { grimoire.digest(a) == grimoire.digest(b) }
 ```
 
-Snapshots match stores and the fields of your components by name. New ones start with
-their defaults. If a type inside one of those fields changes, the whole field counts as
-changed. You can switch between `Paged`, `Packed` and `Tracked` without converting old saves.
+Snapshots match stores and fields by name, also deep inside a list, an option or an enum. New
+ones start with their defaults. You can switch between `Paged`, `Packed` and `Tracked` without
+converting old saves.
 
-If a name disappears or a type changes, `load` reports which one. Before loading,
-use `rename` for a new name or `forget` to discard old data. To change a type, use
+If a name disappears or a type changes, `load` reports which one, with its path. Before loading,
+use `rename` for a new name or `forget` to discard old data. Both take a path into a value too,
+such as `old.rename("bags.items.worth", "bags.items.price")`. To change a type, use
 `fill` to read the old store, load the rest of the world, then convert the values.
 
 `snapshot` fails when the world couldn't be loaded again, such as when a system wrote to
@@ -418,7 +419,16 @@ The error names the store.
 
 `Snapshot.open` checks the file format and checksum. Loading also checks that
 component rows belong to live entities. Use `digest` to compare saved state, as
-the [turn-based battle](games/tactics/) does after each order.
+the [turn-based battle](games/tactics/) does after each order. When two digests differ,
+`grimoire.differs(a, b)` says where: `houses.rooms of 3v1: 2, not 4`.
+
+To save one value without a world, use `snapshot_value` and `load_value`. A world or group can
+hold a `Vec` of groups that derive `Save`. A type that writes its own `grimoire.Bytes` also needs
+a `shape`, a short text that you change whenever its bytes change:
+
+```blood
+impl grimoire.Fields for Color { fn shape(mut s: grimoire.Shape) -> () { s.say("color 1") } }
+```
 
 After you load a world or undo a step, start over with anything you kept outside it.
 Let go of an `Entity` or `Reader` from later than the snapshot, set `seen` to 0, and call

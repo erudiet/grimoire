@@ -1,0 +1,228 @@
+// Saves whose types have changed inside a field. What has the same name is kept, wherever it is.
+namespace grimoire
+
+/// How to turn the bytes of an old type into those of the type it is now. Made once for each field in a save.
+priv struct Change {
+    old: Tree
+    now: Tree
+    steps: Vec<Step> = []
+    known: Map<(u64, u64), u64> = Map.new()
+    /// How far the old bytes have been read, and the last value in new ones.
+    r: bind.Reader
+    made: buf<u8> = std.buf.new<u8>()
+}
+@derive(Copy, Eq) priv enum How { Keep, Maybe, Each, Row, Merge, Pick }
+priv struct Step {
+    how: How
+    /// For `Keep`, the node in `now` to go past.
+    node: u64
+    kids: Vec<u64> = []
+    /// For each old field, its place among the new ones. `NO` means it is dropped, and then `kids` has its old node.
+    /// For each old variant, its new number.
+    to: Vec<u64> = []
+    many: u64 = 1
+    variant: u64 = 0
+    /// The bytes of new fields.
+    fresh: Vec<buf<u8>> = []
+    /// New fields whose declared default isn't in `fresh` yet. It takes a value of the type to know them.
+    due: Vec<u64> = []
+}
+priv fn change_of<T: Bytes + Fields>(k: u64, was: str, name: str, r: bind.Reader) -> Change fails { SaveError } {
+    let now = tree_of<T>(k)
+    let c = Change { old: old_tree(was, now), now: move now, r }
+    let _ = c.plan(0, 0, name)?
+    c
+}
+priv fn no_parts(n: u64) -> Vec<buf<u8>> { let all: Vec<buf<u8>> = []; for _ in 0..n { all.push(std.buf.new<u8>()) }; all }
+priv fn join(mut out: buf<u8>, bytes: [u8], from: u64, n: u64) {
+    if n == 0 { return }
+    out.reserve(n)
+    let at = out.len()
+    out.copy_from_slice(at, bytes, from, n)
+}
+
+/// Finds the way from old node `a` to new node `b`.
+priv fn Change.plan(mut c: Change, a: u64, b: u64, path: str) -> u64 fails { SaveError } {
+    if c.known.lookup((a, b)) is .Some(i) { return i }
+    let i = c.steps.len()
+    c.steps.push(Step { how: .Keep, node: b })
+    let _ = c.known.put((a, b), i)
+    let (was, now) = (words_of(c.old, a), words_of(c.now, b))
+    if was == now && c.old.nodes[a].closed && c.now.nodes[b].closed { return i }
+    let kind = c.old.nodes[a].kind
+    let n = c.old.nodes[a].kids.len()
+    let alike = kind == c.now.nodes[b].kind && c.old.nodes[a].many == c.now.nodes[b].many
+    // A list and a set are told apart by their second letter.
+    let sets = kind == .List && was.starts_with("[=") != now.starts_with("[=")
+    let how: How = match kind { .Maybe => .Maybe, .List | .Map => .Each, .Row => .Row, .Struct => .Merge, .Enum => .Pick, _ => .Keep }
+    if !alike || sets || how == .Keep || (how == .Row && n != c.now.nodes[b].kids.len()) { fail SaveError.Changed { name: path.clone(), was, now } }
+    c.steps[i].how = how
+    c.steps[i].many = c.old.nodes[a].many
+    if how == .Merge { c.merge(i, a, b, path)?; return i }
+    for k in 0..n {
+        let name = kid_name(c.old, a, k)
+        let to = if how == .Pick { c.now.nodes[b].names.find_index({ x => x.text == name }) ?? fail SaveError.Unknown { name: under(path, name) } } else { k }
+        let step = c.plan(c.old.nodes[a].kids[k], c.now.nodes[b].kids[to], if name == "" { path.clone() } else { under(path, name) })?
+        // The number of the variant, to find its defaults by.
+        if c.steps[step].how == .Merge && how == .Pick { c.steps[step].variant = to; c.steps[step].node = b }
+        c.steps[i].kids.push(step)
+        c.steps[i].to.push(to)
+    }
+    i
+}
+/// What `rename` and `forget` call what is in a node. What is in an `Option` or a list goes by the name of that.
+priv fn kid_name(t: Tree, n: u64, k: u64) -> str {
+    match t.nodes[n].kind {
+        .Struct | .Enum => t.nodes[n].names[k].text.clone()
+        .Map => if k == 0 { "key" } else { "value" }
+        .Row => if t.text.byte(t.nodes[n].at) == '(' { "$k" } else { "" }
+        _ => ""
+    }
+}
+priv fn Change.merge(mut c: Change, i: u64, a: u64, b: u64, path: str) fails { SaveError } {
+    let size = c.now.nodes[b].kids.len()
+    let filled: Vec<bool> = Vec.filled(size, false)
+    c.steps[i].fresh = no_parts(size)
+    for k in 0..c.old.nodes[a].kids.len() {
+        let kid = c.old.nodes[a].kids[k]
+        let name = kid_name(c.old, a, k)
+        let full = under(path, name)
+        if c.old.nodes[a].names[k].gone {
+            if has_unknown(c.old, kid) { fail SaveError.Changed { name: full, was: words_of(c.old, kid), now: "" } }
+            c.steps[i].kids.push(kid)
+            c.steps[i].to.push(NO)
+            continue
+        }
+        let to = c.now.nodes[b].names.find_index({ x => x.text == name }) ?? NO
+        if to == NO || filled[to] { fail SaveError.Unknown { name: full } }
+        filled[to] = true
+        let step = c.plan(kid, c.now.nodes[b].kids[to], full)?
+        c.steps[i].kids.push(step)
+        c.steps[i].to.push(to)
+    }
+    for k in 0..size {
+        if filled[k] { continue }
+        if c.now.nodes[b].names[k].given { c.steps[i].due.push(k); continue }
+        if !blank(c.now, c.now.nodes[b].kids[k], mut c.steps[i].fresh[k]) { fail SaveError.NoDefault { name: under(path, c.now.nodes[b].names[k].text) } }
+    }
+}
+/// Writes what a derived `Default` would give. An enum has none, and neither has a type that writes itself.
+priv fn blank(t: Tree, n: u64, mut out: buf<u8>) -> bool {
+    match t.nodes[n].kind {
+        .Byte | .Number | .Text | .Maybe | .List | .Map => { out.push(0); true }
+        .Real => { for _ in 0..t.nodes[n].many { out.push(0) }; true }
+        .Who => { bind.Pack.pack(NOBODY, mut out); true }
+        .Row => {
+            for _ in 0..t.nodes[n].many { for k in t.nodes[n].kids { if !blank(t, k, mut out) { return false } } }
+            true
+        }
+        .Struct => {
+            let parts = no_parts(t.nodes[n].kids.len())
+            let due: Vec<u64> = []
+            for k in 0..parts.len() { if t.nodes[n].names[k].given { due.push(k) } else if !blank(t, t.nodes[n].kids[k], mut parts[k]) { return false } }
+            if !give(t, n, 0, mut parts, due) { return false }
+            for p in parts { join(mut out, p.view_of(), 0, p.len()) }
+            true
+        }
+        _ => false
+    }
+}
+/// Fills in the declared defaults of the fields in `due`, given the bytes of those that have none.
+priv fn give(t: Tree, n: u64, variant: u64, mut parts: Vec<buf<u8>>, due: Vec<u64>) -> bool {
+    if due.is_empty() { return true }
+    let all = no_parts(parts.len())
+    let defaults = t.known.types[t.nodes[n].known].defaults
+    if !defaults(variant, parts, mut all) { return false }
+    for k in due { parts[k] = all[k].clone() }
+    true
+}
+
+/// Turns the next old value into a new one, in `made`.
+priv fn next_made(mut c: Change, bytes: [u8]) fails { std.Malformed } {
+    let (r, out) = (c.r, std.buf.new<u8>())
+    turn(mut c, 0, bytes, mut r, mut out)?
+    c.r = r
+    c.made = move out
+}
+priv fn turn(mut c: Change, i: u64, bytes: [u8], mut r: bind.Reader, mut out: buf<u8>) fails { std.Malformed } {
+    match c.steps[i].how {
+        .Keep => {
+            let from = r.at
+            pass(c.now, c.steps[i].node, bytes, mut r)?
+            join(mut out, bytes, from, r.at - from)
+        }
+        .Maybe => {
+            let has = some(bytes, mut r)?
+            out.push(if has { 1 } else { 0 })
+            if has { bind.enter(mut r)?; turn(mut c, c.steps[i].kids[0], bytes, mut r, mut out)?; bind.leave(mut r) }
+        }
+        .Each => {
+            let len = bind.Pack.unpack<u64>(bytes, mut r)?
+            bind.Pack.pack(len, mut out)
+            bind.enter(mut r)?
+            for _ in 0..len {
+                let (start, before) = (r.at, bind.remaining_budget(r))
+                turn_all(mut c, i, bytes, mut r, mut out)?
+                one_more(mut r, start, before)?
+            }
+            bind.leave(mut r)
+        }
+        .Row => for _ in 0..c.steps[i].many { turn_all(mut c, i, bytes, mut r, mut out)? }
+        .Pick => {
+            let v = bind.Pack.unpack<u64>(bytes, mut r)?
+            if v >= c.steps[i].kids.len() { fail std.Malformed { at: r.at } }
+            bind.Pack.pack(c.steps[i].to[v], mut out)
+            turn(mut c, c.steps[i].kids[v], bytes, mut r, mut out)?
+        }
+        .Merge => {
+            bind.enter(mut r)?
+            let parts = no_parts(c.steps[i].fresh.len())
+            for k in 0..c.steps[i].kids.len() {
+                let (kid, to) = (c.steps[i].kids[k], c.steps[i].to[k])
+                if to == NO { pass(c.old, kid, bytes, mut r)? } else { turn(mut c, kid, bytes, mut r, mut parts[to])? }
+            }
+            bind.leave(mut r)
+            if !c.steps[i].due.is_empty() {
+                for k in 0..parts.len() { if !c.steps[i].to.contains(k) { parts[k] = c.steps[i].fresh[k].clone() } }
+                let due = std.mem.take(mut c.steps[i].due)
+                if !give(c.now, c.steps[i].node, c.steps[i].variant, mut parts, due) { fail std.Malformed { at: r.at } }
+                for k in due { c.steps[i].fresh[k] = parts[k].clone() }
+            }
+            for k in 0..parts.len() {
+                if c.steps[i].to.contains(k) { join(mut out, parts[k].view_of(), 0, parts[k].len()) } else { join(mut out, c.steps[i].fresh[k].view_of(), 0, c.steps[i].fresh[k].len()) }
+            }
+        }
+    }
+}
+priv fn turn_all(mut c: Change, i: u64, bytes: [u8], mut r: bind.Reader, mut out: buf<u8>) fails { std.Malformed } {
+    for k in 0..c.steps[i].kids.len() { turn(mut c, c.steps[i].kids[k], bytes, mut r, mut out)? }
+}
+
+/// Finds a field or variant by its path in a piece: the piece, and where in its shape the name is. `field` is
+/// whether it is a field.
+priv fn inside(s: Snapshot, path: str) -> Option<(u64, u64, bool)> {
+    for p in 0..s.pieces.len() {
+        if !path.starts_with("${s.pieces[p].name}.") { continue }
+        let after = path[s.pieces[p].name.len() + 1..path.len()].clone()
+        let rest = after.split(".")
+        let t = tree(s.pieces[p].shape, Known {})
+        let (n, i): (u64, u64) = (0, 0)
+        while i < rest.len() {
+            let kind = t.nodes[n].kind
+            // Neither an `Option` nor a list has a name of its own.
+            if kind == .Maybe || kind == .List || (kind == .Row && kid_name(t, n, 0) == "") { if t.nodes[n].kids.is_empty() { break }; n = t.nodes[n].kids[0]; continue }
+            let named = kind == .Struct || kind == .Enum
+            let .Some(k) = find_kid(t, n, rest[i]) else { break }
+            if i + 1 == rest.len() { if named { return .Some((p, t.nodes[n].names[k].at, kind == .Struct)) }; break }
+            n = t.nodes[n].kids[k]
+            i += 1
+        }
+    }
+    .None
+}
+priv fn find_kid(t: Tree, n: u64, name: str) -> Option<u64> {
+    for k in 0..t.nodes[n].kids.len() {
+        if kid_name(t, n, k) == name && !(t.nodes[n].kind == .Struct && t.nodes[n].names[k].gone) { return .Some(k) }
+    }
+    .None
+}
