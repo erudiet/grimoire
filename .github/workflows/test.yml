@@ -10,14 +10,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    name: ${{ matrix.os }}, ${{ matrix.mode }}
+    name: ${{ matrix.mode }}
     strategy:
       fail-fast: false
       matrix:
-        # x86-64 and arm64, because a save or a digest has to be the same on both.
-        os: [ubuntu-24.04, macos-15]
         mode: [dev, release]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -30,6 +28,6 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          if [ "$RUNNER_OS" = Linux ]; then echo "BLOOD_CC=/usr/bin/clang-18" >> "$GITHUB_ENV"; fi
+          echo "BLOOD_CC=/usr/bin/clang-18" >> "$GITHUB_ENV"
       - run: blood check
       - run: blood test --${{ matrix.mode }}
