@@ -1,0 +1,336 @@
+// What a saved type looks like: as text in a save, and as a tree to find the way through its bytes.
+namespace grimoire
+
+/// Describes the structure of a saved type. Renaming the type leaves its shape unchanged.
+@derive(Default)
+pub struct Shape {
+    priv text: str = ""
+    /// The types it is inside of, to know one that holds itself.
+    priv open: Vec<str> = []
+    priv aside: Vec<Aside> = []
+    /// Whether the type being described has words of its own.
+    priv own: bool = false
+    /// Whether any type in it has.
+    priv has_own: bool = false
+    /// Whether to note what each type can do. Only for a save whose types have changed.
+    priv learn: bool = false
+    priv known: Known = Known {}
+}
+priv struct Aside { text: str, open: Vec<str>, own: bool, types: u64, given: u64 }
+/// The types in a text, and where the fields with a declared default are.
+@derive(Default) priv struct Known { types: Vec<Type> = [], given: Vec<u64> = [] }
+priv struct Type {
+    at: u64
+    /// What it says of itself, when it writes itself.
+    words: Option<str>
+    /// Goes past one value.
+    pass: fn([u8], mut bind.Reader) -> bool
+    /// Calls `Fields.defaults`.
+    defaults: fn(u64, Vec<buf<u8>>, mut Vec<buf<u8>>) -> bool
+}
+/// For a type with its own `Bytes`: says what those look like, in words that no other type uses.
+pub fn Shape.say(mut s: Shape, t: str) { s.text.push(t); s.own = true; s.has_own = true }
+
+// The rest is for derived code.
+pub fn Shape.put(mut s: Shape, t: str) { s.text.push(t) }
+/// Comes before the type of a field. `given` is whether the field declares a default.
+pub fn Shape.field(mut s: Shape, name: str, given: bool) {
+    if s.learn && given { s.known.given.push(s.text.len()) }
+    s.text.push(name)
+    s.text.push(" ")
+}
+/// The type of a field, or of what a container holds.
+pub fn Shape.part<T: Bytes + Fields>(mut s: Shape) {
+    let (was, at) = (s.own, s.text.len())
+    s.own = false
+    Fields.shape<T>(mut s)
+    if s.learn {
+        let words: Option<str> = if s.own { .Some(s.text[at..s.text.len()].clone()) } else { .None }
+        s.known.types.push(Type { at, words, pass: { bytes, mut r => passes<T>(bytes, mut r) }, defaults: { variant, parts, mut out => gives<T>(variant, parts, mut out) } })
+    }
+    s.own = was
+}
+priv fn passes<T: Bytes>(bytes: [u8], mut r: bind.Reader) -> bool { try { let _v = Bytes.unpack<T>(bytes, mut r)?; true } catch { std.Malformed { .. } => false } }
+priv fn gives<T: Fields>(variant: u64, parts: Vec<buf<u8>>, mut out: Vec<buf<u8>>) -> bool { try { Fields.defaults<T>(variant, parts, mut out)?; true } catch { std.Malformed { .. } => false } }
+/// Comes before a type's arguments, and `enter` after them. Without its arguments, a generic type inside another
+/// of its kind would look like a recursive reference.
+pub fn Shape.args(mut s: Shape) { s.aside.push(Aside { text: std.mem.take(mut s.text), open: std.mem.take(mut s.open), own: s.own, types: s.known.types.len(), given: s.known.given.len() }) }
+/// Begins a type description. For a recursive reference, records the reference and returns `false`.
+pub fn Shape.enter(mut s: Shape, path: str) -> bool {
+    let name = "$path<${s.text}>"
+    if s.aside.try_pop() is .Some(a) { s.text = move a.text; s.open = move a.open; s.own = a.own; s.known.types.truncate(a.types); s.known.given.truncate(a.given) }
+    for i in 0..s.open.len() { if s.open[i] == name { s.put("^${s.open.len() - i}"); return false } }
+    s.open.push(move name)
+    true
+}
+pub fn Shape.leave(mut s: Shape) { let _ = s.open.try_pop() }
+
+@derive(Copy, Eq)
+priv enum Kind {
+    /// `bool` or `u8`, in one byte.
+    Byte
+    /// Any other whole number, in as many bytes as it needs.
+    Number
+    /// `f32` or `f64`, in `many` bytes.
+    Real
+    Text
+    /// `entity`
+    Who
+    /// `?T`
+    Maybe
+    /// `[T]`, and `[=T]` for a set
+    List
+    /// `[:K V]`
+    Map
+    /// `(A B)`, or `[3 T]` where `many` is 3
+    Row
+    /// `{name T,}`, and `Name(name T,)` in an enum
+    Struct
+    /// `<Name(name T,)>`
+    Enum
+    /// Words of a type that writes itself.
+    Own
+    /// Words that mean nothing here.
+    Unknown
+}
+priv struct Node {
+    kind: Kind
+    at: u64
+    end: u64 = 0
+    /// Whether it refers to nothing around it, so that the same words are the same type.
+    closed: bool = false
+    many: u64 = 1
+    kids: Vec<u64> = []
+    names: Vec<Name> = []
+    /// The place in `Known.types` of a struct, an enum or an `Own`.
+    known: u64 = NO
+}
+/// A field or a variant. A field that `forget` took out has a `!` before its name.
+priv struct Name { text: str, at: u64, gone: bool, given: bool }
+priv const NO: u64 = 0xffff_ffff_ffff_ffff
+/// More than any type goes, and little enough for the stack.
+priv const DEEPEST: u64 = 200
+
+/// A shape that has been read. The first node is all of it.
+priv struct Tree { text: str, known: Known, nodes: Vec<Node> = [], at: u64 = 0, open: Vec<u64> = [], deep: u64 = 0 }
+/// The shape of one part of a type in this game, with all that its types can do.
+priv fn tree_of<T: Bytes + Fields>(k: u64) -> Tree {
+    let s = Shape { learn: true }
+    if Fields.whole<T>() { s.part<T>() } else { Fields.shape_of<T>(k, mut s) }
+    tree(s.text, move s.known)
+}
+/// A shape in a save. It has no types of its own, so those that write themselves are looked for in `now`.
+priv fn old_tree(text: str, now: Tree) -> Tree {
+    let known = Known {}
+    for t in now.known.types { if t.words is .Some(w) { known.types.push(Type { at: NO, words: .Some(w.clone()), pass: t.pass, defaults: t.defaults }) } }
+    tree(text, move known)
+}
+priv fn tree(text: str, move known: Known) -> Tree {
+    let t = Tree { text: text.clone(), known: move known }
+    let _ = t.read(false)
+    if t.at != text.len() { t.nodes = [Node { kind: .Unknown, at: 0, end: text.len() }] }
+    t
+}
+priv fn words_of(t: Tree, n: u64) -> str { t.text[t.nodes[n].at..t.nodes[n].end].clone() }
+@inline priv fn Tree.peek(t: Tree) -> u8 { if t.at < t.text.len() { t.text.byte(t.at) } else { 0 } }
+priv fn Tree.want(mut t: Tree, c: u8) fails { std.Malformed } { if t.peek() != c { fail std.Malformed { at: t.at } }; t.at += 1 }
+/// Whether a type can end here. In a tuple, a space comes before the next.
+priv fn Tree.ends(t: Tree, spaced: bool) -> bool {
+    match t.peek() { 0 | ',' | ')' | ']' | '}' | '>' => true, ' ' => spaced, _ => false }
+}
+/// Up to `c`, which is passed too.
+priv fn Tree.until(mut t: Tree, c: u8) -> str fails { std.Malformed } {
+    let from = t.at
+    while t.peek() != c { if t.at >= t.text.len() { fail std.Malformed { at: from } }; t.at += 1 }
+    t.at += 1
+    t.text[from..t.at - 1].clone()
+}
+priv fn Tree.number(mut t: Tree) -> u64 fails { std.Malformed } {
+    let (from, n): (u64, u64) = (t.at, 0)
+    while t.peek() >= '0' && t.peek() <= '9' && n < 1_000_000 { n = n * 10 + (t.peek() - '0').to_u64(); t.at += 1 }
+    if t.at == from { fail std.Malformed { at: from } }
+    n
+}
+/// Reads a type. Gives its node, and the outermost of the types it is in that it refers to.
+priv fn Tree.read(mut t: Tree, spaced: bool) -> (u64, u64) {
+    let (at, opened, n) = (t.at, t.open.len(), t.nodes.len())
+    t.deep += 1
+    defer t.deep -= 1
+    let got: Option<(u64, u64)> = if t.deep > DEEPEST { .None } else { try { .Some(t.read_known(spaced)?) } catch { std.Malformed { .. } => .None } }
+    if got is .Some((i, out)) {
+        if t.ends(spaced) { return (i, out) }
+    }
+    t.open.truncate(opened)
+    t.nodes.truncate(n)
+    t.at = at
+    let inside: u64 = 0
+    while t.at < t.text.len() && (inside > 0 || !t.ends(spaced)) {
+        match t.peek() { '(' | '[' | '{' | '<' => { inside += 1 }, ')' | ']' | '}' | '>' => { inside -= 1 }, _ => {} }
+        t.at += 1
+    }
+    t.nodes.push(Node { kind: .Unknown, at, end: t.at })
+    (n, NO)
+}
+priv fn Tree.read_known(mut t: Tree, spaced: bool) -> (u64, u64) fails { std.Malformed } {
+    let (at, n) = (t.at, t.nodes.len())
+    if t.own_words() is .Some((i, len)) {
+        t.at += len
+        t.nodes.push(Node { kind: .Own, at, end: t.at, closed: true, known: i })
+        return (n, NO)
+    }
+    if t.peek() == '^' {
+        t.at += 1
+        let up = t.number()?
+        if up == 0 || up > t.open.len() { fail std.Malformed { at } }
+        return (t.open[t.open.len() - up], t.open.len() - up)
+    }
+    t.nodes.push(Node { kind: .Row, at })
+    let out = NO
+    match t.peek() {
+        '?' => { t.at += 1; t.nodes[n].kind = .Maybe; t.kid(n, spaced, mut out) }
+        '(' => {
+            t.at += 1
+            while t.peek() != ')' { t.kid(n, true, mut out); if t.peek() == ' ' { t.at += 1 } else if t.peek() != ')' { fail std.Malformed { at } } }
+            t.at += 1
+        }
+        '[' => {
+            t.at += 1
+            if t.peek() == ':' {
+                t.at += 1
+                t.nodes[n].kind = .Map
+                t.kid(n, true, mut out)
+                t.want(' ')?
+            } else if t.peek() >= '0' && t.peek() <= '9' {
+                t.nodes[n].many = t.number()?
+                t.want(' ')?
+            } else {
+                t.nodes[n].kind = .List
+                if t.peek() == '=' { t.at += 1 }
+            }
+            t.kid(n, false, mut out)
+            t.want(']')?
+        }
+        '{' | '<' => {
+            let mine = t.open.len()
+            let is_enum = t.peek() == '<'
+            t.open.push(n)
+            t.at += 1
+            t.nodes[n].kind = if is_enum { .Enum } else { .Struct }
+            t.nodes[n].known = t.known.types.find_index({ x => x.at == at }) ?? NO
+            if !is_enum { t.fields(n, '}', mut out)? } else {
+                while t.peek() != '>' {
+                    let (from, i) = (t.at, t.nodes.len())
+                    let text = t.until('(')?
+                    t.nodes[n].names.push(Name { text: move text, at: from, gone: false, given: false })
+                    t.nodes[n].kids.push(i)
+                    t.nodes.push(Node { kind: .Struct, at: t.at - 1 })
+                    let far = NO
+                    t.fields(i, ')', mut far)?
+                    t.nodes[i].end = t.at
+                    t.nodes[i].closed = far == NO
+                    out = std.num.min(out, far)
+                }
+                t.at += 1
+            }
+            let _ = t.open.try_pop()
+            if out >= mine { out = NO }
+        }
+        _ => {
+            while !t.ends(spaced) { t.at += 1 }
+            let (kind, many): (Kind, u64) = match t.text[at..t.at] {
+                "bool" | "u8" => (.Byte, 1)
+                "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" => (.Number, 1)
+                "f32" => (.Real, 4)
+                "f64" => (.Real, 8)
+                "str" => (.Text, 1)
+                "entity" => (.Who, 1)
+                _ => fail std.Malformed { at }
+            }
+            t.nodes[n].kind = kind
+            t.nodes[n].many = many
+        }
+    }
+    t.nodes[n].end = t.at
+    t.nodes[n].closed = out == NO
+    (n, out)
+}
+priv fn Tree.kid(mut t: Tree, n: u64, spaced: bool, mut out: u64) {
+    let (k, far) = t.read(spaced)
+    t.nodes[n].kids.push(k)
+    out = std.num.min(out, far)
+}
+priv fn Tree.fields(mut t: Tree, n: u64, close: u8, mut out: u64) fails { std.Malformed } {
+    while t.peek() != close {
+        let gone = t.peek() == '!'
+        if gone { t.at += 1 }
+        let at = t.at
+        let text = t.until(' ')?
+        t.nodes[n].names.push(Name { text: move text, at, gone, given: t.known.given.contains(at) })
+        t.kid(n, false, mut out)
+        t.want(',')?
+    }
+    t.at += 1
+}
+/// The type here that writes itself, and how long its words are.
+priv fn Tree.own_words(t: Tree) -> Option<(u64, u64)> {
+    let best: Option<(u64, u64)> = .None
+    for i in 0..t.known.types.len() {
+        let y = t.known.types[i]
+        let .Some(w) = y.words else { continue }
+        if y.at != t.at && y.at != NO { continue }
+        let longer = if best is .Some((_, len)) { w.len() > len } else { w.len() > 0 }
+        if longer && t.text[t.at..t.text.len()].starts_with(w) { best = .Some((i, w.len())) }
+    }
+    best
+}
+/// Whether there are words in it that mean nothing here, so that nobody can tell how long a value is.
+priv fn has_unknown(t: Tree, n: u64) -> bool { t.nodes.any({ x => x.kind == .Unknown && x.at >= t.nodes[n].at && x.end <= t.nodes[n].end }) }
+
+/// Goes past one value.
+priv fn pass(t: Tree, n: u64, bytes: [u8], mut r: bind.Reader) fails { std.Malformed } {
+    match t.nodes[n].kind {
+        .Byte => { let _ = bind.byte(bytes, mut r)? }
+        .Number => { let _ = bind.Pack.unpack<u64>(bytes, mut r)? }
+        .Real => ahead(bytes, mut r, t.nodes[n].many)?
+        .Text => { let len = bind.Pack.unpack<u64>(bytes, mut r)?; ahead(bytes, mut r, len)? }
+        .Who => { let _ = bind.Pack.unpack<Entity>(bytes, mut r)? }
+        .Maybe => if some(bytes, mut r)? { bind.enter(mut r)?; pass(t, t.nodes[n].kids[0], bytes, mut r)?; bind.leave(mut r) }
+        .List | .Map => {
+            let len = bind.Pack.unpack<u64>(bytes, mut r)?
+            bind.enter(mut r)?
+            for _ in 0..len {
+                let (start, before) = (r.at, bind.remaining_budget(r))
+                pass_all(t, n, bytes, mut r)?
+                one_more(mut r, start, before)?
+            }
+            bind.leave(mut r)
+        }
+        .Row => for _ in 0..t.nodes[n].many { pass_all(t, n, bytes, mut r)? }
+        .Struct => { bind.enter(mut r)?; pass_all(t, n, bytes, mut r)?; bind.leave(mut r) }
+        .Enum => { let v = variant(t, n, bytes, mut r)?; pass(t, t.nodes[n].kids[v], bytes, mut r)? }
+        .Own => { let pass = t.known.types[t.nodes[n].known].pass; if !pass(bytes, mut r) { fail std.Malformed { at: r.at } } }
+        .Unknown => fail std.Malformed { at: r.at }
+    }
+}
+priv fn pass_all(t: Tree, n: u64, bytes: [u8], mut r: bind.Reader) fails { std.Malformed } { for k in t.nodes[n].kids { pass(t, k, bytes, mut r)? } }
+priv fn ahead(bytes: [u8], mut r: bind.Reader, n: u64) fails { std.Malformed } {
+    if r.at > bytes.len || n > bytes.len - r.at { fail std.Malformed { at: r.at } }
+    bind.charge(mut r, n)?
+    r.at += n
+}
+/// Whether an `Option` has a value.
+priv fn some(bytes: [u8], mut r: bind.Reader) -> bool fails { std.Malformed } {
+    let tag = bind.byte(bytes, mut r)?
+    if tag > 1 { fail std.Malformed { at: r.at } }
+    tag == 1
+}
+priv fn variant(t: Tree, n: u64, bytes: [u8], mut r: bind.Reader) -> u64 fails { std.Malformed } {
+    let v = bind.Pack.unpack<u64>(bytes, mut r)?
+    if v >= t.nodes[n].kids.len() { fail std.Malformed { at: r.at } }
+    v
+}
+/// One of many is charged for even if it takes no bytes, or a forged file could ask for any number of them.
+@inline priv fn one_more(mut r: bind.Reader, start: u64, before: u64) fails { std.Malformed } {
+    bind.charge(mut r, 1)?
+    bind.charge_empty_item(mut r, start, before)?
+}

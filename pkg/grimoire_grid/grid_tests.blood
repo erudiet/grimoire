@@ -96,3 +96,15 @@ test "a saved place outside the world is refused" {
     let bad = grimoire.snapshot(w, 0)?
     assert (try { let _b = bad.load<World>()?; false } catch { grimoire.SaveError.Broken { name } => name == "spots", _ => false })
 }
+test "two worlds say who stands somewhere else" {
+    let a: World = Default.default()
+    for x in 0..3 { let r = a.ents.spawn(); a.spots.put(r, .{ x: x.to_i32() }) }
+    let s = grimoire.snapshot(a, 0)?
+    let b = s.load<World>()?
+    assert grimoire.differs(a, b) == ""
+    let at = grimoire.Cursor.new()
+    let _ = at.next(b.spots)
+    let .Some(r) = at.next(b.spots) else { assert false; return }
+    b.spots.put(r, .{ x: 1, y: -4 })
+    assert grimoire.differs(a, b) == "spots.y of 1v1: 0, not -4"
+}

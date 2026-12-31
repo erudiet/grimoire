@@ -1,0 +1,150 @@
+// Where two worlds differ, in words.
+namespace grimoire.tests.differs
+
+@derive(grimoire.Data) pub enum Mood { Calm, Angry { at: grimoire.Entity, much: i32 }, Lost(str) }
+/// A number by its own hand, in as many bytes as it says.
+@derive(Copy, Default) pub struct Odd { pub n: u8 = 0 }
+impl grimoire.Bytes for Odd {
+    fn pack(x: Self, mut out: buf<u8>) -> () { let all: Vec<u8> = Vec.filled(x.n.to_u64(), 7); grimoire.Bytes.pack(all, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { Odd { n: grimoire.Bytes.unpack<Vec<u8>>(bytes, mut r)?.len().to_u8() } }
+}
+impl grimoire.Fields for Odd { fn shape(mut s: grimoire.Shape) -> () { s.say("odd, one") } }
+@derive(grimoire.Data, Default)
+pub struct Fighter {
+    pub hp: u32 = 0
+    pub speed: f32 = 0.0
+    pub mood: Mood = .Calm
+    pub bag: Vec<(u32, Option<str>)> = []
+    pub skills: Map<str, u32> = Map.new()
+    pub odd: Odd
+    pub ready: bool = false
+}
+@derive(grimoire.Store, grimoire.Save, Default) pub struct Fight { pub fighters: grimoire.Paged<Fighter>, pub ends: grimoire.Timer }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct World {
+    pub ents: grimoire.Entities
+    pub fight: Fight
+    pub asleep: grimoire.Tag
+    pub hates: grimoire.Links<u32, grimoire.Loose>
+    pub score: grimoire.Tracked<i32>
+    pub names: grimoire.Index<str>
+    pub news: grimoire.Queue<grimoire.Entity>
+    pub day: grimoire.Res<u64>
+    pub scratch: grimoire.Unsaved<grimoire.Queue<u32>>
+}
+priv fn made() -> World {
+    let w: World = Default.default()
+    let (a, b, c) = (w.ents.spawn(), w.ents.spawn(), w.ents.spawn())
+    for r in [a, b, c] { w.fight.fighters.put(r, Fighter { hp: 10, odd: Odd { n: 3 }, bag: [(1, .None), (2, .Some("rope"))] }) }
+    let _ = w.names.put(a, "ann")
+    w.fight.ends.put(b, 40)
+    w.hates.put(a, b, 1)
+    w.hates.put(c, b, 2)
+    w.score.put(c, 5)
+    w.news.send(w.ents.id(a))
+    w
+}
+/// What is said when `change` happens to one of two equal worlds, after checking that it agrees with the digest.
+priv fn after(change: (mut World) -> () from {}) -> str {
+    let (a, b) = (made(), made())
+    assert grimoire.differs(a, b) == "" && grimoire.digest(a) == grimoire.digest(b)
+    change(mut b)
+    let said = grimoire.differs(a, b)
+    assert (said == "") == (grimoire.digest(a) == grimoire.digest(b))
+    said
+}
+priv fn row(w: World, n: u64) -> grimoire.Row {
+    let at = grimoire.Cursor.new()
+    for _ in 0..n { let _ = at.next(w.ents) }
+    let .Some(r) = at.next(w.ents) else { assert false; return row(w, 0) }
+    r
+}
+test "a field is named with its store, its entity and both values" {
+    assert after({ mut w => let r = row(w, 1); let _ = w.fight.fighters.edit(r) { mut f => f.hp = 12 } }) == "fight.fighters.hp of 1v1: 10, not 12"
+    assert after({ mut w => let r = row(w, 2); let _ = w.fight.fighters.edit(r) { mut f => f.speed = 1.5 } }) == "fight.fighters.speed of 2v1: 0.0, not 1.5"
+    assert after({ mut w => let r = row(w, 0); let _ = w.fight.fighters.edit(r) { mut f => f.ready = true } }) == "fight.fighters.ready of 0v1: false, not true"
+    assert after({ mut w => let r = row(w, 0); let _ = w.fight.fighters.edit(r) { mut f => f.odd.n = 1 } }) == "fight.fighters.odd of 0v1: bytes 03 07 07 07, not bytes 01 07"
+    assert after({ mut w => w.day.it = 3 }) == "day: 0, not 3"
+    assert after({ mut w => w.scratch.it.send(3) }) == ""
+}
+test "what is inside a field is named too" {
+    assert after({ mut w => let r = row(w, 1); let _ = w.fight.fighters.edit(r) { mut f => f.bag[1].0 = 9 } }) == "fight.fighters.bag[1].0 of 1v1: 2, not 9"
+    assert after({ mut w => let r = row(w, 1); let _ = w.fight.fighters.edit(r) { mut f => f.bag[1].1 = .None } }) == "fight.fighters.bag[1].1 of 1v1: \"rope\", not none"
+    assert after({ mut w => let r = row(w, 1); let _ = w.fight.fighters.edit(r) { mut f => f.bag.push((3, .None)) } }) == "fight.fighters.bag of 1v1: 2 long, not 3"
+    assert after({ mut w => let r = row(w, 1); let _ = w.fight.fighters.edit(r) { mut f => f.mood = .Angry { at: grimoire.NOBODY, much: -4 } } }) == "fight.fighters.mood of 1v1: Calm, not Angry {at nobody, much -4}"
+    assert after({ mut w => let r = row(w, 1); let _ = w.fight.fighters.edit(r) { mut f => f.mood = .Lost("way") } }) == "fight.fighters.mood of 1v1: Calm, not Lost {0 \"way\"}"
+    assert after({ mut w => let r = row(w, 1); let _ = w.fight.fighters.edit(r) { mut f => let _ = f.skills.put("dig", 2) } }) == "fight.fighters.skills of 1v1: 0 long, not 1"
+    let (a, b) = (made(), made())
+    for i in 0..2u32 {
+        let x = if i == 0 { a.fight.fighters.edit(row(a, 0)) { mut f => f.mood = .Angry { at: grimoire.NOBODY, much: 1 }; let _ = f.skills.put("dig", 2) } } else { b.fight.fighters.edit(row(b, 0)) { mut f => f.mood = .Angry { at: grimoire.NOBODY, much: 2 }; let _ = f.skills.put("dig", 3) } }
+        assert x
+    }
+    assert grimoire.differs(a, b) == "fight.fighters.mood.Angry.much of 0v1: 1, not 2\nfight.fighters.skills[\"dig\"] of 0v1: 2, not 3"
+}
+test "every kind of store says what is different about it" {
+    assert after({ mut w => let r = row(w, 1); let _ = w.fight.fighters.drop(r) }) == "fight.fighters of 1v1: only in the first"
+    assert after({ mut w => let r = row(w, 2); let _ = w.asleep.put(r) }) == "asleep of 2v1: only in the second"
+    assert after({ mut w => let r = row(w, 1); w.fight.ends.put(r, 41) }) == "fight.ends of 1v1: 40, not 41"
+    assert after({ mut w => let (a, b) = (row(w, 0), row(w, 1)); w.hates.put(a, b, 7) }) == "hates from 0v1 to 1v1: 1, not 7"
+    assert after({ mut w => let (a, b) = (row(w, 0), row(w, 1)); w.hates.put(b, a, 7) }) == "hates from 1v1 to 0v1: only in the second"
+    assert after({ mut w => let (a, b) = (row(w, 0), row(w, 1)); let _ = w.hates.drop(a, b); w.hates.put(a, b, 1) }) == "hates from 0v1 to 1v1: place 0 among the links to it, not 1\nhates from 2v1 to 1v1: place 1 among the links to it, not 0"
+    assert after({ mut w => let r = row(w, 2); let _ = w.score.edit(r) { mut s => s += 0 } }) == "score: write 1, not 2\nscore of 2v1: write 1, not 2"
+    assert after({ mut w => let r = row(w, 0); let _ = w.names.put(r, "bob") }) == "names of 0v1: \"ann\", not \"bob\""
+    assert after({ mut w => let r = row(w, 1); w.news.send(w.ents.id(r)) }) == "news: 1 long, not 2"
+    assert after({ mut w => let who = w.ents.id(row(w, 2)); let all = w.news.all(); all[0] = who }) == "news[0]: 0v1, not 2v1"
+    assert after({ mut w => w.news.clear() }) == "news: 0 cleared, not 1\nnews: 1 long, not 0"
+    assert after({ mut w => let _ = w.ents.spawn() }) == "ents row 3: never used, not 3v1"
+    assert after({ mut w => let r = row(w, 1); grimoire.despawn(mut w, r) }).starts_with("ents row 1: 1v1, not free at age 2\nfight.fighters of 1v1: only in the first\n")
+}
+test "rows that are free in another order count, and a long list is cut short" {
+    let (a, b) = (made(), made())
+    let (x, y) = (row(a, 0), row(a, 1))
+    grimoire.despawn(mut a, x)
+    grimoire.despawn(mut a, y)
+    grimoire.despawn(mut b, y)
+    grimoire.despawn(mut b, x)
+    assert grimoire.differs(a, b) == "ents: free rows 0 1, not 1 0"
+    let (c, d) = (made(), made())
+    for _ in 0..50 { let r = d.ents.spawn(); let _ = d.asleep.put(r) }
+    let said = grimoire.differs(c, d).split("\n")
+    assert said.len() == 11 && said[10] == "and more"
+}
+@derive(grimoire.Save, Default) pub struct Other { pub day: grimoire.Res<u32>, pub night: grimoire.Res<u64> }
+test "two snapshots can be compared as well" {
+    let (a, b) = (made(), made())
+    let r = row(b, 1)
+    let _ = b.fight.fighters.edit(r) { mut f => f.hp = 11; f.odd.n = 9 }
+    let (s, t) = (grimoire.Snapshot.open(grimoire.snapshot(a, 1)?.bytes())?, grimoire.snapshot(b, 1)?)
+    assert s.differs(s) == ""
+    // A snapshot doesn't know how to read a type that writes itself.
+    let said = s.differs(t).split("\n")
+    assert said.len() == 2 && said[0] == "fight.fighters.hp of 1v1: 10, not 11" && said[1] == "fight.fighters.odd: differs from byte 4"
+    let (x, y): (Other, grimoire.Res<u64>) = (Default.default(), Default.default())
+    let (u, v) = (grimoire.snapshot(x, 1)?, grimoire.snapshot(y, 1)?)
+    assert u.differs(v) == "day: only in the first\nnight: only in the first\nit: only in the second"
+}
+test "it agrees with the digest wherever a game goes" (_seed: u64, mut t: std.Tape) {
+    let (a, b): (grimoire.tests.saves.World, grimoire.tests.saves.World) = (Default.default(), Default.default())
+    let steps = t.pick(150)
+    for _ in 0..steps { a.live(); b.live() }
+    assert grimoire.differs(a, b) == ""
+    for _ in 0..1 + t.pick(3) {
+        b.live()
+        assert (grimoire.differs(a, b) == "") == (grimoire.digest(a) == grimoire.digest(b))
+        a.step.it = b.step.it
+        assert (grimoire.differs(a, b) == "") == (grimoire.digest(a) == grimoire.digest(b))
+    }
+}
+test "a snapshot that makes no sense can be compared too" (_seed: u64, mut t: std.Tape) {
+    let w: grimoire.tests.saves.World = Default.default()
+    for _ in 0..t.pick(120) { w.live() }
+    let good = grimoire.snapshot(w, 1)?
+    let bytes = good.bytes()
+    for _ in 0..40 {
+        let bad = bytes.clone()
+        for _ in 0..1 + t.pick(3) { let i = 13 + t.pick(bad.len() - 13); bad[i] ^= (1u64 << t.pick(8)).to_u8() }
+        grimoire.tests.saves.seal(mut bad)
+        let got: Option<grimoire.Snapshot> = try { .Some(grimoire.Snapshot.open(bad)?) } catch { _ => .None }
+        if got is .Some(s) { assert (good.differs(s) == "") == (good.digest() == s.digest()) && (s.differs(good) == "") == (good.digest() == s.digest()) }
+    }
+}

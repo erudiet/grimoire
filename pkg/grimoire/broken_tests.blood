@@ -154,3 +154,21 @@ test "values are written as Blood itself writes them" {
     Bytes.pack(v, mut mine)
     assert mine.view_of() == packed(v).view_of()
 }
+
+test "a shape that makes no sense is refused" {
+    let many: Vec<str> = ["[", "{a ", "<A(b ", "?", "(", "[:", "[9 "]
+    let odd: Vec<str> = ["", "^1", "{a ^2,}", "{a u32,", "[0 u32]", "{a [^1],}}", "u32,", "[99999999999999999999 u32]", "<A(>", "{a ^0,}", "[4000000 [4000000 ()]]"]
+    for m in many {
+        let long: str = ""
+        for _ in 0..20_000 { long.push(m) }
+        odd.push(move long)
+    }
+    let w: Res<Vec<u32>> = Default.default()
+    w.it.push(7)
+    for o in odd {
+        let s = snapshot(w, 1)?
+        s.pieces[0].shape = o.clone()
+        let refused = try { let _w = s.load<Res<Vec<u32>>>()?; false } catch { SaveError.Changed { .. } => true, _ => false }
+        assert refused && !s.forget("it.a.b") && !s.rename("it.x", "it.y")
+    }
+}
