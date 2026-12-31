@@ -78,7 +78,8 @@ priv fn marked_since(marks: [u64], since: u64) -> u64 {
     for k in 0..marks.len() { if marks[k] > since { m |= 1 << k } }
     m
 }
-@inline priv fn Tracked.touched<T>(s: Tracked<T>, i: u64, since: u64) -> u64 {
+/// Which of 64 rows were given a value, had it changed or lost it since `since`.
+@inline priv fn touched<T>(s: Tracked<T>, i: u64, since: u64) -> u64 {
     // A number still to come is from before the world was loaded, so nothing is known to have been seen.
     let since = if since > s.now { 0 } else { since }
     if i >= s.newest.len() || s.newest[i] <= since { return 0 }
@@ -87,9 +88,9 @@ priv fn marked_since(marks: [u64], since: u64) -> u64 {
 }
 /// Which of 64 rows were given a value or had it changed since `since`, and still have one.
 /// A row whose entity ended and was followed by another counts as changed.
-@inline pub fn Tracked.changed<T>(s: Tracked<T>, i: u64, since: u64) -> u64 { s.touched(i, since) & Rows.bits(s.rows, i) }
+@inline pub fn Tracked.changed<T>(s: Tracked<T>, i: u64, since: u64) -> u64 { touched(s, i, since) & Rows.bits(s.rows, i) }
 /// Which of 64 rows lost their value since `since`, and have none now.
-@inline pub fn Tracked.lost<T>(s: Tracked<T>, i: u64, since: u64) -> u64 { s.touched(i, since) & ~Rows.bits(s.rows, i) }
+@inline pub fn Tracked.lost<T>(s: Tracked<T>, i: u64, since: u64) -> u64 { touched(s, i, since) & ~Rows.bits(s.rows, i) }
 
 impl<T> Default for Tracked<T> { fn default() -> Self { Tracked<T> {} } }
 impl<T: Default + std.Storable> Store for Tracked<T> {

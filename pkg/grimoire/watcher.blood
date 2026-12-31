@@ -1,0 +1,75 @@
+// Who was given a value, had it changed or lost it, by name.
+namespace grimoire
+
+/// What a `Watcher` tells. Somebody who went has no row, because another entity may have it by now.
+@derive(Copy, Eq, Show)
+pub enum News {
+    /// They have a value, and the watcher didn't know them yet.
+    Came { who: Entity, row: Row }
+    /// Their value was written since the last pass. It may have been taken away in between.
+    Changed { who: Entity, row: Row }
+    /// They have no value any more, or are gone themselves.
+    Went { who: Entity }
+}
+
+/// Follows one `Tracked` store, and remembers whom it told you about. Use it to keep something outside the world in
+/// step, such as health bars or what another player's screen shows. Have one for each place that follows the store.
+///
+///     while bars.next(w.ents, w.health) is .Some(news) {
+///         match news {
+///             .Came { who, row } => ..,
+///             .Changed { who, row } => ..,
+///             .Went { who } => ..,
+///         }
+///     }
+///
+/// Each loop is one pass, in row order. When a row changed hands, whoever went comes before whoever came. Many writes
+/// between two passes are told once. Nothing is borrowed between calls, so the loop can change the world. What it
+/// changes is told by the next pass at the latest, and a `Changed` may then come twice.
+///
+/// Keep a watcher outside the world, and call `look_again` after you load a world or undo a step.
+@derive(Default)
+pub struct Watcher {
+    /// Whom it told about, by row.
+    priv known: Paged<Entity> = Paged<Entity> {}
+    /// The write number up to which everything was told.
+    priv seen: u64 = 0
+    /// What `seen` will be after this pass.
+    priv until: u64 = 0
+    priv going: bool = false
+    /// The next 64 rows to look at, and which of the 64 before them are still to be told.
+    priv word: u64 = 0
+    priv left: u64 = 0
+}
+/// The next news, or `.None` at the end of a pass. The call after that begins a new one.
+pub fn Watcher.next<T>(mut c: Watcher, ents: Entities, s: Tracked<T>) -> Option<News> {
+    if !c.going { c.going = true; c.until = s.now; c.word = 0; c.left = 0 }
+    loop {
+        while c.left != 0 {
+            let row = row_of((c.word - 1 << 6) + c.left.trailing_zeros())
+            let is = if s.has(row) && ents.has(row) { ents.id(row) } else { NOBODY }
+            let was = if c.known.has(row) { c.known.get(row) } else { NOBODY }
+            if was != NOBODY && was != is {
+                // The row stays in `left`, for whoever has it now.
+                let _ = c.known.drop(row)
+                return .Some(.Went { who: was })
+            }
+            c.left &= c.left - 1
+            if is == NOBODY { continue }
+            if was == is { return .Some(.Changed { who: is, row }) }
+            c.known.put(row, is)
+            return .Some(.Came { who: is, row })
+        }
+        if c.word >= std.num.max(Rows.words(s), Rows.words(c.known)) { break }
+        // Whoever is known and has no value now is told of whatever the write numbers say.
+        let here = Rows.bits(s, c.word) & Rows.bits(ents, c.word)
+        c.left = touched(s, c.word, c.seen) | Rows.bits(c.known, c.word) & ~here
+        c.word += 1
+    }
+    c.seen = c.until
+    c.going = false
+    .None
+}
+/// Begins a new pass that tells about everybody: whoever is known and still has a value is told as `Changed`.
+/// Call it after you load a world or undo a step, when the write numbers have gone back.
+pub fn Watcher.look_again(mut c: Watcher) { c.seen = 0; c.going = false }

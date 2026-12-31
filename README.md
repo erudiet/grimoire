@@ -279,9 +279,27 @@ pub fn land_blows(mut w: Arena, seed: u64, now: u64) {
 
 ## Track changes
 
-Which health bars need redrawing? A `Tracked` store gives each write a number.
-Pass the number `news` returned last time to get just the health values written
-since then. Each player can keep a separate number.
+Which health bars need redrawing? Keep a `Watcher` beside the bars. Each time you go
+through its news, it tells you who has a health value now, whose value changed, and who lost
+theirs or despawned. It names them, so the right bar goes even when another entity has taken the row.
+
+```blood
+/// Bring the health bars up to date.
+pub fn update_bars(w: Arena, mut watcher: grimoire.Watcher, mut bars: Map<grimoire.Entity, u32>) {
+    while watcher.next(w.ents, w.health) is .Some(news) {
+        match news {
+            .Came { who, row } | .Changed { who, row } => { let _ = bars.put(who, w.health.get(row)) },
+            .Went { who } => { let _ = bars.remove(who) },
+        }
+    }
+}
+```
+
+Each screen or player can have a watcher of its own.
+
+If you only need the changes, ask the store itself. A `Tracked` store gives each write a
+number. Pass the number `news` returned last time to get just the health values written
+since then.
 
 ```blood
 /// Append health updates since `seen` and return the number to use next time.
@@ -292,8 +310,8 @@ pub fn news(w: Arena, seen: u64, mut out: Vec<(grimoire.Entity, u32)>) -> u64 {
 }
 ```
 
-`lost` finds rows where a value was removed and hasn't been replaced. Keep the
-`Entity` alongside each health bar so you know whose bar to remove if a row gets reused.
+`lost` finds rows where a value was removed and hasn't been replaced. It can't say whose
+it was. A `Watcher` can.
 
 ## Find nearby entities
 
@@ -363,7 +381,8 @@ component rows belong to live entities. Use `digest` to compare saved state, as
 the [turn-based battle](games/tactics/) does after each order.
 
 After you load a world or undo a step, start over with anything you kept outside it.
-Let go of an `Entity` or `Reader` from later than the snapshot, and set `seen` to 0.
+Let go of an `Entity` or `Reader` from later than the snapshot, set `seen` to 0, and call
+`look_again` on each `Watcher`.
 
 ## Threads
 
