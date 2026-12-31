@@ -411,7 +411,8 @@ to try different thread counts. Splitting up work takes time. In our tests, syst
 that took less than about 30 microseconds saw no gain. Measure yours before splitting it.
 
 We got identical results with 1, 2, 3, 4, 8 and 12 threads. The Wasm build also
-matched the native build. We haven't checked other processors.
+matched the native build. The tests pass on arm64 and x86-64, but we haven't compared a
+whole game between the two.
 
 ## Speed
 
