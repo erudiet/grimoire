@@ -36,6 +36,8 @@ impl<T> Store for Queue<T> {
     @inline fn clear_row(mut s: Self, _r: Row, mut _also: Vec<Row>) -> () {}
     @inline fn clear_word(mut s: Self, _i: u64, _dead: u64, mut _also: Vec<Row>) -> () {}
     fn count(s: Self) -> u64 { 0 }
+    fn compact(mut s: Self) -> () { fit(mut s.items) }
+    fn memory(s: Self) -> u64 { held(s.items) }
 }
 impl<T: Default + Fields + std.Storable> Save for Queue<T> {
     fn save(s: Self, name: str, mut to: Snapshot) -> () {

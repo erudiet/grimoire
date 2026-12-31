@@ -128,6 +128,18 @@ impl grimoire.Store for Grid {
         if gone != 0 { grimoire.clear_each(mut g, i, gone, mut also) }
     }
     fn count(g: Self) -> u64 { grimoire.Store.count(g.seats) }
+    /// Puts everybody on a new grid. Which cell is where makes no difference to a search.
+    fn compact(mut g: Self) -> () {
+        let old = std.mem.take(mut g)
+        let at = grimoire.Cursor.new()
+        while at.next(old) is .Some(r) { if old.get(r) is .Some(s) { g.put(r, s) } }
+    }
+    /// About, because a `Map` doesn't say how much it uses to look things up.
+    fn memory(g: Self) -> u64 {
+        let n = grimoire.memory(g.seats) + g.cells.cap() * std.mem.size_of<Cell>() + g.empty.cap() * 4 + g.by_key.capacity() * 12
+        for c in g.cells { n += c.who.cap() * std.mem.size_of<There>() }
+        n
+    }
 }
 impl grimoire.Rows for Grid {
     @inline fn words(g: Self) -> u64 { grimoire.Rows.words(g.seats) }

@@ -56,6 +56,8 @@ impl<T: Default + std.Storable> Store for Paged<T> {
         if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { s.mask.count() }
+    fn compact(mut s: Self) -> () { drop_pages(mut s.pages, mut s.mask) }
+    fn memory(s: Self) -> u64 { held(s.mask.words) + held_pages(s.pages) }
 }
 impl<T> Rows for Paged<T> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }

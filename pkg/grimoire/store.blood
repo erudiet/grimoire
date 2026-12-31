@@ -2,7 +2,7 @@
 namespace grimoire
 
 /// Something that holds rows. Derive it on a struct of stores to make a world, or a group that sits inside one.
-@deriver(grimoire.derive_store, uses: [grimoire.each_clear, grimoire.each_clear_word, grimoire.each_count, grimoire.each_reach])
+@deriver(grimoire.derive_store, uses: [grimoire.each_clear, grimoire.each_clear_word, grimoire.each_count, grimoire.each_reach, grimoire.each_compact, grimoire.each_memory, grimoire.each_slots])
 pub trait Store {
     /// Removes this row if present. A despawn can reach a store even if the entity has no entry in it.
     /// Append any rows that must despawn with it to `also`.
@@ -13,6 +13,12 @@ pub trait Store {
     fn count(s: Self) -> u64
     /// 1 for `Entities` itself, 2 for a struct with it inside, and 0 for the rest. `despawn` wants a 2.
     fn reach(s: Self) -> u64 { 0 }
+    /// Gives back memory that nobody's values need. What the store holds, saves and answers has to stay the same.
+    fn compact(mut s: Self) -> () {}
+    /// How many bytes the store has allocated.
+    fn memory(s: Self) -> u64 { 0 }
+    /// How many rows were ever used. Only `Entities` knows.
+    fn slots(s: Self) -> u64 { 0 }
 }
 /// Calls `clear_row` for each set bit in `dead`, up to 64 rows.
 pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Vec<Row>) {
@@ -26,6 +32,9 @@ pub fn clear_each<S: ?Discard + Store>(mut s: S, i: u64, dead: u64, mut also: Ve
 @inline pub fn each_clear_word<S: Store>(mut s: S, i: u64, dead: u64, mut also: Vec<Row>) { Store.clear_word(mut s, i, dead, mut also) }
 @inline pub fn each_count<S: Store>(s: S) -> u64 { Store.count(s) }
 @inline pub fn each_reach<S: Store>(s: S) -> u64 { if Store.reach(s) > 0 { 2 } else { 0 } }
+@inline pub fn each_compact<S: Store>(mut s: S) { Store.compact(mut s) }
+@inline pub fn each_memory<S: Store>(s: S) -> u64 { Store.memory(s) }
+@inline pub fn each_slots<S: Store>(s: S) -> u64 { Store.slots(s) }
 /// Traps when a despawn gets a single store or a group, because the rest of the world would keep its values.
 @inline priv fn whole_world(reach: u64) requires reach == 2 {}
 
@@ -67,6 +76,59 @@ pub fn despawn_all<W: Store>(mut w: W, dead: Mask) {
     if !also.is_empty() { end_also(mut w, mut also) }
 }
 
+/// Despawns everybody, for a new level or another round. Handles from before find nobody. The stores keep their memory
+/// for whoever comes next: use `compact` to give it back. As with any despawn, a `Res` or a `Queue` stays as it is.
+pub fn despawn_everybody<W: Store>(mut w: W) {
+    whole_world(Store.reach(w))
+    let also: Vec<Row> = []
+    // From the last to the first, so that whoever is born next gets a row near the start.
+    let i = (Store.slots(w) + 63) / 64
+    while i > 0 {
+        i -= 1
+        Store.clear_word(mut w, i, std.u64.MAX, mut also)
+        // Whoever is bound to them goes anyway.
+        also.clear()
+    }
+}
+
+/// Gives back the memory that a world, a group or a store no longer needs, such as after a big battle. Nothing else
+/// changes: everybody keeps their row, and a digest stays the same. It goes over everything and copies what stays, so
+/// call it between levels and not in every step.
+///
+/// The write numbers of a `Tracked` stay, because somebody may still ask who lost their value. So do the ages of
+/// rows, which tell old handles from new ones.
+pub fn compact<S: Store>(mut s: S) { Store.compact(mut s) }
+/// How many bytes a world, a group or a store has allocated. What the values themselves own, such as the text of
+/// a `str`, isn't counted. A store of your own counts if it has `memory`.
+pub fn memory<S: Store>(s: S) -> u64 { Store.memory(s) }
+
+/// Moves a list to memory of its own size.
+priv fn fit<T>(mut v: Vec<T>) {
+    if v.cap() == v.len() { return }
+    let snug: Vec<T> = Vec.with_capacity(v.len())
+    while v.try_pop() is .Some(x) { snug.push(move x) }
+    snug.reverse()
+    v = move snug
+}
+@inline priv fn held<T>(v: Vec<T>) -> u64 { v.cap() * std.mem.size_of<T>() }
+/// Drops the pages where nobody is, for a store whose rows are in `m`.
+priv fn drop_pages<T: std.Storable>(mut pages: Vec<Vec<T>>, mut m: Mask) {
+    mask_compact(mut m)
+    for p in 0..pages.len() {
+        let empty = true
+        for i in 0..PAGE_WORDS { if Rows.bits(m, p * PAGE_WORDS + i) != 0 { empty = false } }
+        if empty { pages[p] = [] }
+    }
+    // A mask covers the pages beside it, and it may be shorter now.
+    while pages.len() * PAGE_WORDS > m.words.len() { let _ = pages.try_pop() }
+    fit(mut pages)
+}
+priv fn held_pages<T>(pages: Vec<Vec<T>>) -> u64 {
+    let n = held(pages)
+    for i in 0..pages.len() { n += held(pages[i]) }
+    n
+}
+
 @budget(max_steps: 4000000)
 pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {
@@ -75,6 +137,9 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
         let clear_word = std.meta.declared_use(s, "grimoire.each_clear_word")?
         let count = std.meta.declared_use(s, "grimoire.each_count")?
         let reach = std.meta.declared_use(s, "grimoire.each_reach")?
+        let compact = std.meta.declared_use(s, "grimoire.each_compact")?
+        let memory = std.meta.declared_use(s, "grimoire.each_memory")?
+        let slots = std.meta.declared_use(s, "grimoire.each_slots")?
         let w = std.meta.param(mut b, 0u32)
         let one = std.meta.param(mut b, 1u32)
         let two = std.meta.param(mut b, 2u32)
@@ -83,6 +148,9 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
         let words: Vec<std.meta.Expr> = []
         let sum = std.meta.u64_lit(mut b, 0)
         let far = std.meta.u64_lit(mut b, 0)
+        let small: Vec<std.meta.Expr> = []
+        let bytes = std.meta.u64_lit(mut b, 0)
+        let most = std.meta.u64_lit(mut b, 0)
         for f in s.fields() {
             if !std.meta.has_impl(s, f.ty) { refuse_plain(s, f)? }
             let part = std.meta.field_expr(mut b, w, f.name)
@@ -90,14 +158,21 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
             words.push(quote { $clear_word(mut $part, $one, $two, mut $three) })
             sum = quote { $sum + $count($part) }
             far = quote { $far | $reach($part) }
+            small.push(quote { $compact(mut $part) })
+            bytes = quote { $bytes + $memory($part) }
+            most = quote { $most + $slots($part) }
         }
         let by_row = std.meta.block_stmts(mut b, rows)
         let by_word = std.meta.block_stmts(mut b, words)
+        let smaller = std.meta.block_stmts(mut b, small)
         std.meta.emit(b, [
             std.meta.ImplFn { name: "clear_row", overflow: .Default, body: by_row },
             std.meta.ImplFn { name: "clear_word", overflow: .Default, body: by_word },
             std.meta.ImplFn { name: "count", overflow: .Default, body: sum },
             std.meta.ImplFn { name: "reach", overflow: .Default, body: far },
+            std.meta.ImplFn { name: "compact", overflow: .Default, body: smaller },
+            std.meta.ImplFn { name: "memory", overflow: .Default, body: bytes },
+            std.meta.ImplFn { name: "slots", overflow: .Default, body: most },
         ])
     } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
 }

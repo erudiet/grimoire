@@ -26,13 +26,21 @@ pub fn Index.drop<K: Eq + Hash + std.Storable>(mut s: Index<K>, r: Row) -> bool 
     true
 }
 impl<K> Default for Index<K> { fn default() -> Self { Index<K> {} } }
-impl<K: Eq + Hash + std.Storable> Store for Index<K> {
+impl<K: Clone + Eq + Hash + std.Storable> Store for Index<K> {
     @inline fn clear_row(mut s: Self, r: Row, mut _also: Vec<Row>) -> () { if s.has(r) { let _ = s.drop(r) } }
     @inline fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () {
         let gone = Rows.bits(s, i) & dead
         if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { Store.count(s.keys) }
+    fn compact(mut s: Self) -> () {
+        Store.compact(mut s.keys)
+        s.rows = Map.with_capacity(Store.count(s.keys))
+        let at = Cursor.new()
+        while at.next(s.keys) is .Some(r) { let k = copy_of<K>(s.keys.at(r)); let _ = s.rows.put(move k, r) }
+    }
+    /// About, because a `Map` doesn't say how much it uses to look things up.
+    fn memory(s: Self) -> u64 { Store.memory(s.keys) + s.rows.capacity() * (std.mem.size_of<K>() + std.mem.size_of<Row>()) }
 }
 impl<K> Rows for Index<K> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.keys) }

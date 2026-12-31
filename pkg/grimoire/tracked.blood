@@ -100,6 +100,9 @@ impl<T: Default + std.Storable> Store for Tracked<T> {
         if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { Store.count(s.rows) }
+    // The marks stay: `lost` tells of rows that have no value any more, and a save has them too.
+    fn compact(mut s: Self) -> () { Store.compact(mut s.rows); fit(mut s.marks); fit(mut s.newest) }
+    fn memory(s: Self) -> u64 { Store.memory(s.rows) + held_pages(s.marks) + held(s.newest) }
 }
 impl<T> Rows for Tracked<T> {
     // Those who lost their value may be past the last who has one.

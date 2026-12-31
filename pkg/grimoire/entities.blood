@@ -65,6 +65,9 @@ impl Store for Entities {
     }
     fn count(s: Self) -> u64 { s.live.count() }
     @inline fn reach(s: Self) -> u64 { 1 }
+    fn compact(mut s: Self) -> () { mask_compact(mut s.live); fit(mut s.ages); fit(mut s.free) }
+    fn memory(s: Self) -> u64 { held(s.live.words) + held(s.ages) + held(s.free) }
+    fn slots(s: Self) -> u64 { s.ages.len() }
 }
 impl Rows for Entities {
     @inline fn words(s: Self) -> u64 { Rows.words(s.live) }
