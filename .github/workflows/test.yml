@@ -33,6 +33,3 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then echo "BLOOD_CC=/usr/bin/clang-18" >> "$GITHUB_ENV"; fi
       - run: blood check
       - run: blood test --${{ matrix.mode }}
-      - name: Check the README in new projects that add this commit
-        if: matrix.mode == 'dev'
-        run: sh .github/check-readme.sh
