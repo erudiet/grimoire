@@ -61,7 +61,13 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 ```
 
-Start it with `blood run`. The first entity stays put. You should see `0.0`, `10.0` and `20.0`, each on its own line.
+Start it with `blood run`. The first entity stays put.
+
+```text
+0.0
+10.0
+20.0
+```
 
 For the examples that follow, add [the grid](#find-nearby-entities) as well.
 
