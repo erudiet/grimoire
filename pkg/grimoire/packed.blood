@@ -62,6 +62,8 @@ impl<T: std.Storable> Store for Packed<T> {
         if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { s.values.len() }
+    fn compact(mut s: Self) -> () { drop_pages(mut s.spots, mut s.mask); fit(mut s.rows); fit(mut s.values) }
+    fn memory(s: Self) -> u64 { held(s.mask.words) + held_pages(s.spots) + held(s.rows) + held(s.values) }
 }
 impl<T> Rows for Packed<T> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }

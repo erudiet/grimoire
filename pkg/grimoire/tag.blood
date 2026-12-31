@@ -16,6 +16,8 @@ impl Store for Tag {
     @inline fn clear_row(mut s: Self, r: Row, mut _also: Vec<Row>) -> () { if s.has(r) { let _ = s.mask.drop(r) } }
     fn clear_word(mut s: Self, i: u64, dead: u64, mut _also: Vec<Row>) -> () { mask_drop_word(mut s.mask, i, dead) }
     fn count(s: Self) -> u64 { s.mask.count() }
+    fn compact(mut s: Self) -> () { mask_compact(mut s.mask) }
+    fn memory(s: Self) -> u64 { held(s.mask.words) }
 }
 impl Rows for Tag {
     @inline fn words(s: Self) -> u64 { Rows.words(s.mask) }

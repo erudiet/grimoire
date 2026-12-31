@@ -64,6 +64,8 @@ impl Store for Timer {
         if gone != 0 { clear_each(mut s, i, gone, mut also) }
     }
     fn count(s: Self) -> u64 { Store.count(s.times) }
+    fn compact(mut s: Self) -> () { Store.compact(mut s.times); s.soonest.truncate(Rows.words(s.times)); fit(mut s.soonest) }
+    fn memory(s: Self) -> u64 { Store.memory(s.times) + held(s.soonest) }
 }
 impl Rows for Timer {
     @inline fn words(s: Self) -> u64 { Rows.words(s.times) }

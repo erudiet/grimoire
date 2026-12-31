@@ -291,6 +291,8 @@ impl<S: Store> Store for Unsaved<S> {
     @inline fn clear_row(mut s: Self, r: Row, mut also: Vec<Row>) -> () { Store.clear_row(mut s.it, r, mut also) }
     @inline fn clear_word(mut s: Self, i: u64, dead: u64, mut also: Vec<Row>) -> () { Store.clear_word(mut s.it, i, dead, mut also) }
     fn count(s: Self) -> u64 { Store.count(s.it) }
+    fn compact(mut s: Self) -> () { Store.compact(mut s.it) }
+    fn memory(s: Self) -> u64 { Store.memory(s.it) }
 }
 impl<S> Save for Unsaved<S> {
     fn save(_s: Self, _name: str, mut _to: Snapshot) -> () {}

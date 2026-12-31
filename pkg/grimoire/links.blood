@@ -223,6 +223,30 @@ pub fn Links.set_below<T: Default + std.Storable, R>(mut s: Links<T, R>, from: R
 }
 @inline(always) priv fn edit_link<T: std.Storable>(mut xs: [T], i: u64, to: Row, f: (Row, mut T) -> () from {}) { f(to, mut xs[i]) }
 
+/// Moves the links together where others were taken away. Every list keeps its order.
+priv fn Links.close_gaps<T: Default + std.Storable, R>(mut s: Links<T, R>) {
+    if s.free.is_empty() { fit(mut s.edges); fit(mut s.values); fit(mut s.free); return }
+    // Where each link goes.
+    let to: Vec<u32> = Vec.filled(s.edges.len(), 0)
+    for i in s.free { to[i.to_u64()] = NONE }
+    let n: u32 = 0
+    for i in mut to { if i != NONE { i = n; n += 1 } }
+    let edges: Vec<Edge> = Vec.with_capacity(n.to_u64())
+    let values: Vec<T> = Vec.with_capacity(n.to_u64())
+    for i in 0..to.len() {
+        if to[i] == NONE { continue }
+        let e = s.edges[i]
+        edges.push(Edge { from: e.from, to: e.to, out_before: moved(to, e.out_before), out_after: moved(to, e.out_after), in_before: moved(to, e.in_before), in_after: moved(to, e.in_after) })
+        values.push(std.mem.take(mut s.values[i]))
+    }
+    s.edges = move edges
+    s.values = move values
+    s.free = []
+    each(mut s.outs) { _r, mut e => e.first = moved(to, e.first); e.last = moved(to, e.last) }
+    each(mut s.ins) { _r, mut e => e.first = moved(to, e.first); e.last = moved(to, e.last) }
+}
+@inline priv fn moved(to: Vec<u32>, i: u32) -> u32 { if i == NONE { NONE } else { to[i.to_u64()] } }
+
 impl<T, R> Default for Links<T, R> { fn default() -> Self { Links<T, R> {} } }
 impl<T: Default + std.Storable, R: Rule> Store for Links<T, R> {
     @inline fn clear_row(mut s: Self, r: Row, mut also: Vec<Row>) -> () {
@@ -238,6 +262,8 @@ impl<T: Default + std.Storable, R: Rule> Store for Links<T, R> {
     }
     /// Links, not entities.
     fn count(s: Self) -> u64 { s.edges.len() - s.free.len() }
+    fn compact(mut s: Self) -> () { s.close_gaps(); Store.compact(mut s.outs); Store.compact(mut s.ins) }
+    fn memory(s: Self) -> u64 { held(s.edges) + held(s.values) + held(s.free) + Store.memory(s.outs) + Store.memory(s.ins) }
 }
 impl<T, R> Rows for Links<T, R> {
     @inline fn words(s: Self) -> u64 { Rows.words(s.outs) }

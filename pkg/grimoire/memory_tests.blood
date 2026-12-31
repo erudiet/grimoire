@@ -1,0 +1,127 @@
+// Giving memory back, and starting over. Neither may show in anything else.
+namespace grimoire.tests.memory
+
+@derive(grimoire.Data, Default) pub struct Pack { pub name: str = "", pub n: u64 = 0 }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct Inner { pub big: grimoire.Packed<Pack>, pub mark: grimoire.Tag }
+@derive(grimoire.Store, grimoire.Save, Default)
+pub struct World {
+    pub ents: grimoire.Entities
+    pub num: grimoire.Paged<u64>
+    pub inner: Inner
+    pub hp: grimoire.Tracked<u32>
+    pub ends: grimoire.Timer
+    pub likes: grimoire.Links<u64, grimoire.Loose>
+    pub rides: grimoire.Links<str, grimoire.Bound>
+    pub names: grimoire.Index<u64>
+    pub news: grimoire.Queue<u64>
+    pub day: grimoire.Res<u64>
+    pub near: grimoire.Unsaved<grimoire.Paged<u64>>
+}
+/// Gives birth to `n`, each with something in every store.
+pub fn fill(mut w: World, n: u64) -> Vec<grimoire.Entity> {
+    let out: Vec<grimoire.Entity> = []
+    let before: Option<grimoire.Row> = .None
+    for i in 0..n {
+        let r = w.ents.spawn()
+        w.num.put(r, i)
+        w.inner.big.put(r, Pack { name: "number $i", n: i })
+        let _ = w.inner.mark.put(r)
+        w.hp.put(r, 5)
+        w.ends.put(r, i)
+        let _ = w.names.put(r, i)
+        w.near.it.put(r, i)
+        if before is .Some(b) { w.likes.put(r, b, i); if i % 3 == 0 { w.rides.put(r, b, "seat $i") } }
+        before = .Some(r)
+        out.push(w.ents.id(r))
+    }
+    out
+}
+
+test "after a big battle, compact gives back what nobody needs" {
+    let w: World = Default.default()
+    assert grimoire.memory(w) == 0
+    let all = fill(mut w, 20000)
+    let most = grimoire.memory(w)
+    assert most > 20000 * 100 && grimoire.memory(w.num) >= 20000 * 8 && grimoire.memory(w.num) < 30000 * 8
+    // Those that stay are near the end, so pages go from the middle, and none from behind them.
+    let kept: Vec<grimoire.Row> = []
+    w.rides.drop_to(w.ents.find(all[0]) ?? { assert false; return })
+    for i in 0..all.len() {
+        let .Some(r) = w.ents.find(all[i]) else { continue }
+        w.rides.drop_from(r)
+        if i >= 19000 && i < 19010 { kept.push(r) } else { grimoire.despawn(mut w, r) }
+    }
+    let hash = grimoire.digest(w)
+    let before = grimoire.memory(w)
+    grimoire.compact(mut w)
+    assert grimoire.digest(w) == hash && grimoire.memory(w) * 4 < before
+    for i in 0..10u64 {
+        let r = kept[i]
+        let v = 19000 + i
+        assert w.num.get(r) == v && w.inner.big.at(r).n == v && w.inner.big.at(r).name == "number $v" && w.inner.mark.has(r)
+        assert w.hp.get(r) == 5 && w.ends.when(r) == .Some(v) && w.names.find(v) == .Some(r) && w.near.it.get(r) == v
+        if i > 0 { assert w.likes.target(r) == .Some(kept[i - 1]) && w.likes.count_from(r) == 1 }
+    }
+    // Everybody who lost their value is still told of, and twice is the same as once.
+    let lost: u64 = 0
+    for i in 0..w.hp.words() { lost += w.hp.lost(i, 0).popcount() }
+    assert lost == 19990
+    let small = grimoire.memory(w)
+    grimoire.compact(mut w)
+    assert grimoire.memory(w) == small && grimoire.digest(w) == hash
+}
+test "a store that everybody left takes nothing" {
+    let w: World = Default.default()
+    let _ = fill(mut w, 3000)
+    grimoire.despawn_everybody(mut w)
+    grimoire.compact(mut w)
+    assert grimoire.memory(w.num) == 0 && grimoire.memory(w.inner) == 0 && grimoire.memory(w.ends) == 0
+    assert grimoire.memory(w.likes) == 0 && grimoire.memory(w.rides) == 0 && grimoire.memory(w.names) == 0 && grimoire.memory(w.near) == 0
+    // The ages and the write numbers have to stay.
+    assert grimoire.memory(w.ents) == 3000 * 8 && grimoire.memory(w.hp) > 3000 * 8
+}
+test "after a reset everybody is gone, and old handles find nobody" {
+    let w: World = Default.default()
+    let old = fill(mut w, 3000)
+    w.day.it = 7
+    w.news.send(1)
+    let held = grimoire.memory(w)
+    grimoire.despawn_everybody(mut w)
+    assert grimoire.Store.count(w) == 0 && grimoire.memory(w) >= held
+    assert w.day.it == 7 && w.news.len() == 1
+    let new = fill(mut w, 3000)
+    for e in old { assert w.ents.find(e).is_none() }
+    for e in new { assert w.ents.find(e).is_some() }
+    assert grimoire.Store.count(w.ents) == 3000
+    // The first to be born has a row near the start.
+    grimoire.despawn_everybody(mut w)
+    assert w.ents.spawn().index() < 64
+}
+priv fn round(mut w: World, n: u64) {
+    grimoire.despawn_everybody(mut w)
+    for i in 0..n { let r = w.ents.spawn(); w.num.put(r, i); let _ = w.inner.mark.put(r); w.hp.put(r, 1); w.ends.put(r, i) }
+}
+@budget(max_heap_allocs: 0)
+priv fn quiet_round(mut w: World) { round(mut w, 2000) }
+test "the next round allocates nothing" {
+    let w: World = Default.default()
+    for _ in 0..2 { round(mut w, 2000) }
+    quiet_round(mut w)
+    assert grimoire.Store.count(w.ents) == 2000
+}
+test "a world that is compacted all the time goes on as if it wasn't" (seed: u64, mut t: std.Tape) {
+    let w: grimoire.tests.ties.World = Default.default()
+    let m = grimoire.tests.ties.Model {}
+    for i in 0..200u64 {
+        grimoire.tests.ties.step(mut w, mut m, mut t)
+        if t.pick(6) != 0 { continue }
+        let hash = grimoire.digest(w)
+        grimoire.compact(mut w)
+        assert grimoire.digest(w) == hash
+        if i % 3 == 0 { grimoire.tests.ties.check(w, m) }
+    }
+    grimoire.tests.ties.check(w, m)
+    grimoire.tests.ties.look(w, mut m)
+    let _ = seed
+}

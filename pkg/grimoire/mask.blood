@@ -65,6 +65,13 @@ pub fn Mask.is_empty(m: Mask) -> bool {
     for w in m.words { if w != 0 { return false } }
     true
 }
+/// Drops the pages at the end where nobody is.
+priv fn mask_compact(mut m: Mask) {
+    let n = m.words.len()
+    while n > 0 && m.words[n - 1] == 0 { n -= 1 }
+    m.words.truncate((n + PAGE_WORDS - 1) / PAGE_WORDS * PAGE_WORDS)
+    fit(mut m.words)
+}
 impl Rows for Mask {
     @inline fn words(s: Self) -> u64 { s.words.len() }
     @inline fn bits(s: Self, i: u64) -> u64 { if i < s.words.len() { s.words[i] } else { 0 } }

@@ -108,6 +108,7 @@ test "a world always holds what a plain list says it should" (seed: u64, mut t: 
     let crowd = [1u64, 40, 700][t.pick(3)]
     for i in 0..120u64 {
         step(mut w, mut all, mut t, crowd)
+        if i % 30 == 20 { grimoire.compact(mut w) }
         if i % 10 == 0 { check_all(w, all); check_passes(mut w, all) }
     }
     check_all(w, all)

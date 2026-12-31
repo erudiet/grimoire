@@ -182,6 +182,25 @@ a position but no health, so `bury` leaves it alone.
 
 You decide when each system runs. In `step`, movement comes before burial.
 
+### Start a new level
+
+`despawn_everybody` empties the world and keeps its memory for the next level. A `Res` such as the
+score stays, and so does a `Queue`. An `Entity` from the old level finds nobody, which wouldn't be
+so with a new `World`.
+
+```blood
+pub fn next_level(mut w: World) {
+    grimoire.despawn_everybody(mut w)
+    // The last level may have been a lot bigger.
+    if grimoire.memory(w) > 64 << 20 { grimoire.compact(mut w) }
+}
+```
+
+`memory` says how many bytes a world has allocated, or a single store if you give it one.
+It leaves out what your values own themselves, such as long text. `compact` gives back what
+nobody needs. Everybody keeps their row and a digest stays the same, but it goes over the
+whole world, so don't call it in every step.
+
 ### Remember a target
 
 An arrow is in flight when the wolf dies. By the time it lands, the gravestone
