@@ -239,6 +239,27 @@ happens to the source when the target goes away.
 - With `Loose`, the monster survives the loss of its target.
 - With `Bound`, the source goes too. In `worn_by`, a suit of armour disappears with its wearer.
 
+### Ride along
+
+A rider sits on a wolf and holds a banner. When the wolf moves, both have to come along.
+Link each to what carries it, and let the link hold the offset. `each_below` then visits everybody
+the wolf carries, however deep. Parents come first, so the rider is in place before the banner is.
+
+```blood
+/// Put everybody in place who is carried, starting from those who carry somebody and aren't carried themselves.
+pub fn ride_along(mut pos: grimoire.Paged<Vec2>, carried_by: grimoire.Links<Vec2, grimoire.Loose>) {
+    let at = grimoire.Cursor.new()
+    while (at.step(carried_by.targets().words()) { i => carried_by.targets().bits(i) & ~carried_by.bits(i) }) is .Some(top) {
+        carried_by.each_below(top) { who, offset =>
+            let up = pos.get(who.parent)
+            pos.put(who.row, Vec2 { x: up.x + offset.x, y: up.y + offset.y })
+        }
+    }
+}
+```
+
+Link them with `set_below`. It returns `false` when the wolf would end up riding its own rider.
+
 ## Time, events and chance
 
 A blow lands. It might do double damage. Either way, it stuns the target for

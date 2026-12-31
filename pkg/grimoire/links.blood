@@ -161,6 +161,56 @@ pub fn Links.drop_to<T: Default + std.Storable, R>(mut s: Links<T, R>, to: Row) 
     let all: [T] = s.values
     while i != NONE { let k = i.to_u64(); let e = s.edges[k]; i = e.in_after; f(e.from, all[k]) }
 }
+/// Somebody `each_below` came to.
+@derive(Copy, Eq)
+pub struct Below {
+    pub row: Row
+    /// Whom their link goes to. They came earlier, or are the one the walk is about.
+    pub parent: Row
+    /// 1 for whoever is linked to that one, 2 for whoever is linked to those, and so on.
+    pub depth: u64
+}
+/// Visits whoever is linked to `top`, whoever is linked to those, and so on, with the value of each one's link.
+/// Parents come before their children, so what a child gets from its parent is ready. Children come in the order they
+/// were linked.
+///
+/// Whoever has more than one link in this store belongs to the target of the oldest, as `target` says. So nobody
+/// comes twice, and a loop of links ends the walk where it began.
+@inline(always) pub fn Links.each_below<T: std.Storable, R>(s: Links<T, R>, top: Row, f: (Below, T) -> () from {}) {
+    let all: [T] = s.values
+    let depth: u64 = 1
+    let i = ends_of(s.ins, top).first
+    while i != NONE {
+        let k = i.to_u64()
+        let e = s.edges[k]
+        if e.out_before == NONE && e.from != top {
+            f(Below { row: e.from, parent: e.to, depth }, all[k])
+            let down = ends_of(s.ins, e.from).first
+            if down != NONE { i = down; depth += 1; continue }
+        }
+        i = e.in_after
+        // Back up, to the first one who has a sibling still to come.
+        let up = e.to
+        while i == NONE && up != top {
+            let over = s.edges[ends_of(s.outs, up).first.to_u64()]
+            i = over.in_after
+            up = over.to
+            depth -= 1
+        }
+    }
+}
+/// Does what `set` does, unless that would put an entity below itself. Then it returns `false` and changes nothing.
+pub fn Links.set_below<T: Default + std.Storable, R>(mut s: Links<T, R>, from: Row, to: Row, move v: T) -> bool {
+    let at = to
+    // Links made with `put` or `set` may go round further up. No way up is longer than there are links.
+    for _ in 0..=s.edges.len() {
+        if at == from { return false }
+        let .Some(up) = s.target(at) else { break }
+        at = up
+    }
+    s.set(from, to, move v)
+    true
+}
 /// Goes over an entity's links to others and changes their values.
 @inline(always) pub fn Links.edit_from<T: std.Storable, R>(mut s: Links<T, R>, from: Row, f: (Row, mut T) -> () from {}) {
     let i = ends_of(s.outs, from).first
