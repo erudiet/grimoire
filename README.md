@@ -25,7 +25,7 @@ You need Blood 0.0.28. Make a new game and add Grimoire to it.
 ```sh
 blood new hello
 cd hello
-blood pkg add github:erudiet/grimoire@v0.5.0 --path pkg/grimoire
+blood pkg add github:erudiet/grimoire@v0.6.0 --path pkg/grimoire
 ```
 
 Put this program in `main.blood`. It gives three entities a position and a velocity.
@@ -72,7 +72,7 @@ Start it with `blood run`. The first entity stays put.
 For the examples that follow, add [the grid](#find-nearby-entities) as well.
 
 ```sh
-blood pkg add github:erudiet/grimoire@v0.5.0 --path pkg/grimoire_grid
+blood pkg add github:erudiet/grimoire@v0.6.0 --path pkg/grimoire_grid
 ```
 
 ## Build a world

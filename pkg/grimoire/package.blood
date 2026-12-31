@@ -2,7 +2,7 @@
 /// The package declares no capabilities and uses no foreign or unsafe code.
 Package {
     name: "grimoire"
-    version: "0.5.0"
+    version: "0.6.0"
     caps: []
     test_caps: [.Scheduler]
 }
