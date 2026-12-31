@@ -84,6 +84,7 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
         let sum = std.meta.u64_lit(mut b, 0)
         let far = std.meta.u64_lit(mut b, 0)
         for f in s.fields() {
+            if !std.meta.has_impl(s, f.ty) { refuse_plain(s, f)? }
             let part = std.meta.field_expr(mut b, w, f.name)
             rows.push(quote { $clear(mut $part, $one, mut $two) })
             words.push(quote { $clear_word(mut $part, $one, $two, mut $three) })
@@ -99,4 +100,21 @@ pub fn grimoire.derive_store(s: std.meta.Schema) -> std.meta.DerivePlan {
             std.meta.ImplFn { name: "reach", overflow: .Default, body: far },
         ])
     } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+/// Says what to do about a field that is no store. For a store of this package Blood's own message is better: it
+/// names what the element type lacks.
+priv fn refuse_plain(s: std.meta.Schema, f: std.meta.Field) fails { std.meta.Refused } {
+    let advice = "is no store: wrap it in `grimoire.Res`"
+    match std.meta.ty_node(s, f.ty) {
+        .Named { def, .. } => {
+            let info = std.meta.def_info(s, def)
+            if info.path.starts_with("grimoire.") || info.generic_path.starts_with("grimoire.") { return }
+            if !info.path.starts_with("std.") && !info.generic_path.starts_with("std.") {
+                advice = "is no store: derive `grimoire.Store` on `${info.name}` if it is a group of stores, or wrap it in `grimoire.Res`"
+            }
+        },
+        .Param { .. } | .SelfType | .Other => return,
+        _ => (),
+    }
+    fail std.meta.Refused { field: f.name.clone(), reason: advice }
 }

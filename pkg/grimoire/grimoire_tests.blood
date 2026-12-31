@@ -10,6 +10,7 @@ test "a handle finds nobody once its entity is gone, even when the slot is used 
     assert w.ents.find(first).is_none() && w.ents.find(w.ents.id(r)) == .Some(r)
     assert w.ents.find(grimoire.NOBODY).is_none()
     assert grimoire.Entity.from_bits(first.bits()) == first
+    assert "$first ${w.ents.id(r)} ${grimoire.NOBODY}" == "0v1 0v3 nobody"
 }
 
 test "a new entity never sees what the slot's last owner had" {

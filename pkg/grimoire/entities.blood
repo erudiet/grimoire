@@ -6,6 +6,15 @@ namespace grimoire
 @derive(Copy, Eq, Ord, Default, bind.Pack)
 pub struct Entity { priv slot: u32 = 0, priv age: u32 = 0 }
 impl Hash for Entity { @inline fn hash(e: Self) -> u64 { e.bits() } }
+/// For logs: `3v1` is slot 3, which is at age 1, and `nobody` is `NOBODY`.
+impl Show for Entity {
+    fn show(e: Self, mut s: str) -> () {
+        if e == NOBODY { s.push("nobody"); return }
+        s.push_u64(e.slot.to_u64())
+        s.push("v")
+        s.push_u64(e.age.to_u64())
+    }
+}
 
 /// A handle that never matches a live entity.
 pub const NOBODY: Entity = Entity { slot: 0, age: 0 }

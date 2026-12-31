@@ -61,7 +61,13 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 ```
 
-Start it with `blood run`. The first entity stays put. You should see `0.0`, `10.0` and `20.0`, each on its own line.
+Start it with `blood run`. The first entity stays put.
+
+```text
+0.0
+10.0
+20.0
+```
 
 For the examples that follow, add [the grid](#find-nearby-entities) as well.
 
@@ -405,7 +411,8 @@ to try different thread counts. Splitting up work takes time. In our tests, syst
 that took less than about 30 microseconds saw no gain. Measure yours before splitting it.
 
 We got identical results with 1, 2, 3, 4, 8 and 12 threads. The Wasm build also
-matched the native build. We haven't checked other processors.
+matched the native build. The tests pass on arm64 and x86-64, but we haven't compared a
+whole game between the two.
 
 ## Speed
 
